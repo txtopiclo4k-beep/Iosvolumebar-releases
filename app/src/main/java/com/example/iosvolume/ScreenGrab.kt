@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.IBinder
 
+// Screen capture inside SystemUI via hidden DisplayCaptureArgs API (reflection).
 object ScreenGrab {
     @Volatile var err = ""
     private var token: IBinder? = null
