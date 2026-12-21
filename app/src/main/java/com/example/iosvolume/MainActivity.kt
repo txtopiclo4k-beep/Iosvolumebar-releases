@@ -1,0 +1,290 @@
+package com.example.iosvolume
+
+import android.app.Activity
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.widget.*
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+class MainActivity : Activity() {
+    private lateinit var status: TextView
+    private lateinit var box: FrameLayout
+    private lateinit var result: TextView
+    private lateinit var dlBtn: Button
+    private lateinit var pages: List<LinearLayout>
+    private lateinit var tabs: List<Button>
+    private var previewLevel = 60
+    private var apkUrl: String? = null
+    private var dlId = -1L
+    private val dp get() = resources.displayMetrics.density
+    private fun px(v: Int) = (v * dp).toInt()
+    private val repoApi = "https://api.github.com/repos/txtopiclo4k-beep/Iosvolumebar-releases/releases/latest"
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            val got = i?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) ?: -1L
+            if (got != dlId) return
+            val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            val uri = dm.getUriForDownloadedFile(got)
+            if (uri == null) { result.text = "Не удалось скачать файл"; return }
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    private fun txt(t: String, size: Float = 15f, bold: Boolean = false, color: Int = Color.rgb(28, 28, 30)) = TextView(this).apply {
+        text = t; textSize = size; setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, px(6), 0, px(4))
+    }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(px(16), px(12), px(16), px(12))
+        background = GradientDrawable().apply { cornerRadius = 18 * dp; setColor(Color.WHITE) }
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { bottomMargin = px(12) }
+    }
+
+    private fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }
+
+    private fun group(key: String, base: Int, items: List<String>, def: Int) = RadioGroup(this).apply {
+        items.forEachIndexed { i, s -> addView(RadioButton(context).apply { id = base + i; text = s }) }
+        check(base + Cfg.get(context, key, def))
+        setOnCheckedChangeListener { _, id -> Cfg.put(context, key, id - base); refreshPreview() }
+    }
+
+    private fun seek(key: String, title: String, min: Int, max: Int, def: Int, unit: String): LinearLayout {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val v = Cfg.get(this, key, def)
+        val tv = txt("$title: $v$unit", 14f)
+        val sb = SeekBar(this).apply {
+            this.max = max - min
+            progress = v - min
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    tv.text = "$title: ${p + min}$unit"
+                    if (fromUser) { Cfg.put(context, key, p + min); refreshPreview() }
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        col.addView(tv); col.addView(sb)
+        return col
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentCode(): Int = packageManager.getPackageInfo(packageName, 0).versionCode
+
+    private fun showTab(i: Int) {
+        pages.forEachIndexed { k, p -> p.visibility = if (k == i) View.VISIBLE else View.GONE }
+        tabs.forEachIndexed { k, b -> b.alpha = if (k == i) 1f else 0.5f }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(14), px(14), px(14), px(14))
+        }
+        val head = card()
+        head.addView(txt("iOS Volume", 26f, true))
+        status = txt("", 14f)
+        head.addView(status)
+        head.addView(btn("Включить службу в спец. возможностях") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        root.addView(head)
+
+        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val names = listOf("Панель", "Стиль", "Звук", "Обновление")
+        tabs = names.mapIndexed { i, n ->
+            Button(this).apply { text = n; isAllCaps = false; textSize = 12f; setOnClickListener { showTab(i) } }
+        }
+        tabs.forEach { tabRow.addView(it, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)) }
+        root.addView(tabRow)
+
+        val prev = card()
+        prev.addView(txt("Живой пример", 16f, true))
+        box = FrameLayout(this)
+        prev.addView(box, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(230)))
+        prev.addView(txt("Уровень громкости в примере", 13f))
+        prev.addView(SeekBar(this).apply {
+            max = 100; progress = previewLevel
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { previewLevel = p; refreshPreview() }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+        root.addView(prev)
+
+        val p0 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val c0 = card()
+        c0.addView(txt("Где показывать панель", 16f, true))
+        c0.addView(group("pos", 200, listOf("Слева", "Сверху", "Справа", "Снизу"), 2))
+        c0.addView(seek("off", "Смещение вдоль края", 0, 100, 50, "%"))
+        c0.addView(seek("size", "Размер", 60, 150, 100, "%"))
+        p0.addView(c0)
+
+        val p1 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val c1 = card()
+        c1.addView(txt("Стиль панели", 16f, true))
+        c1.addView(group("style", 100, listOf("Liquid Glass", "Обычный блюр", "Без блюра"), 0))
+        c1.addView(seek("blur", "Сила блюра", 1, 25, 10, ""))
+        c1.addView(seek("sec", "Время показа", 1, 6, 2, " с"))
+        p1.addView(c1)
+
+        val p2 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val c2 = card()
+        c2.addView(txt("Меню громкости", 16f, true))
+        c2.addView(txt("Нажмите на панель громкости — откроется меню с ползунками: музыка и видео, звонок, уведомления, будильник, разговор, система.", 14f))
+        c2.addView(txt("Для звонка и уведомлений Android может требовать доступ к режиму «Не беспокоить».", 13f))
+        c2.addView(btn("Открыть доступ «Не беспокоить»") { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) })
+        c2.addView(txt("Громкость отдельных приложений Android без системных прав менять не даёт, поэтому здесь её нет.", 13f))
+        p2.addView(c2)
+
+        val p3 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val c3 = card()
+        c3.addView(txt("Обновление", 16f, true))
+        c3.addView(txt("Установлена версия: ${currentCode()}", 14f))
+        c3.addView(btn("Проверить обновления") { checkUpdate() })
+        result = txt("", 14f)
+        c3.addView(result)
+        dlBtn = btn("Скачать и установить") { downloadUpdate() }
+        dlBtn.visibility = View.GONE
+        c3.addView(dlBtn)
+        p3.addView(c3)
+
+        pages = listOf(p0, p1, p2, p3)
+        pages.forEach { root.addView(it) }
+        showTab(0)
+        setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(242, 242, 247)); addView(root) })
+        box.post { refreshPreview() }
+
+        val f = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_EXPORTED) else registerReceiver(receiver, f)
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(receiver) } catch (e: Exception) {}
+        super.onDestroy()
+    }
+
+    private fun checkUpdate() {
+        result.text = "Проверяю…"
+        dlBtn.visibility = View.GONE
+        Thread {
+            try {
+                val c = URL(repoApi).openConnection() as HttpURLConnection
+                c.connectTimeout = 8000; c.readTimeout = 8000
+                c.setRequestProperty("Accept", "application/vnd.github+json")
+                if (c.responseCode == 404) {
+                    runOnUiThread { result.text = "Нет доступных обновлений" }
+                    return@Thread
+                }
+                val j = JSONObject(c.inputStream.bufferedReader().readText())
+                val tag = j.getString("tag_name")
+                val n = tag.trim('v', 'V').toIntOrNull() ?: 0
+                val assets = j.getJSONArray("assets")
+                var url: String? = null
+                for (i in 0 until assets.length()) {
+                    val a = assets.getJSONObject(i)
+                    if (a.getString("name").endsWith(".apk")) url = a.getString("browser_download_url")
+                }
+                val cur = currentCode()
+                runOnUiThread {
+                    if (n > cur && url != null) {
+                        apkUrl = url
+                        result.text = "Доступна новая версия $n (у вас $cur)"
+                        dlBtn.visibility = View.VISIBLE
+                    } else result.text = "Нет доступных обновлений"
+                }
+            } catch (e: Exception) {
+                runOnUiThread { result.text = "Не удалось проверить: нет сети или сервис недоступен" }
+            }
+        }.start()
+    }
+
+    private fun downloadUpdate() {
+        val url = apkUrl ?: return
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            result.text = "Разрешите установку из этого приложения и нажмите кнопку снова"
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+        File(getExternalFilesDir(null), "update.apk").delete()
+        val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val req = DownloadManager.Request(Uri.parse(url))
+            .setTitle("iOS Volume")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalFilesDir(this, null, "update.apk")
+        dlId = dm.enqueue(req)
+        result.text = "Скачиваю… после загрузки откроется установка"
+    }
+
+    private fun sample(w: Int, h: Int): Bitmap {
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), Color.rgb(255, 94, 98), Color.rgb(72, 85, 255), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        p.shader = null
+        val cols = intArrayOf(Color.rgb(255, 214, 10), Color.rgb(52, 199, 89), Color.rgb(255, 255, 255), Color.rgb(10, 20, 60))
+        for (i in 0 until 14) {
+            p.color = cols[i % 4]
+            c.drawCircle(w * ((i * 37 % 100) / 100f), h * ((i * 53 % 100) / 100f), (14 + i % 5 * 9) * dp, p)
+        }
+        p.color = Color.argb(200, 255, 255, 255)
+        for (i in 0 until 7) c.drawRoundRect(RectF(w * 0.1f, h * (0.08f + i * 0.13f), w * (0.4f + (i % 3) * 0.15f), h * (0.08f + i * 0.13f) + 8 * dp), 4 * dp, 4 * dp, p)
+        return b
+    }
+
+    private fun refreshPreview() {
+        val bw = box.width; val bh = box.height
+        if (bw <= 0 || bh <= 0) return
+        box.removeAllViews()
+        val cfg = Cfg.load(this)
+        val bg = sample(bw, bh)
+        box.addView(ImageView(this).apply { setImageBitmap(bg); scaleType = ImageView.ScaleType.FIT_XY },
+            FrameLayout.LayoutParams(bw, bh))
+        val vertical = cfg.pos == 0 || cfg.pos == 2
+        val thick = (64 * dp * cfg.size / 100f).toInt()
+        val thinT = (12 * dp).toInt()
+        val len = minOf((190 * dp * cfg.size / 100f).toInt(), ((if (vertical) bh else bw) * 0.8f).toInt())
+        val m = px(10)
+        fun add(t: Int, margin: Int, expand: Float) {
+            val r = Cfg.rect(cfg.pos, bw, bh, t, len, margin, cfg.off)
+            val v = GlassPanelView(this)
+            v.mode = cfg.style; v.vertical = vertical; v.edge = cfg.pos; v.fullThick = t; v.expand = expand
+            if (cfg.style != 2) { val crop = Cfg.crop(bg, r); if (crop != null) v.backdrop = Blur.make(crop, cfg.blur) }
+            v.setLevel(previewLevel / 100f, false)
+            box.addView(v, FrameLayout.LayoutParams(r.width(), r.height(), Gravity.TOP or Gravity.START).apply {
+                leftMargin = r.left; topMargin = r.top
+            })
+        }
+        add(thick, m, 1f)
+        add(thinT, m + thick + px(16), 0f)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            ?.contains(packageName) == true
+        status.text = if (enabled) "Служба включена ✅" else "Служба выключена ❌"
+        status.setTextColor(if (enabled) Color.rgb(0, 140, 60) else Color.rgb(200, 30, 30))
+    }
+}

@@ -1,0 +1,33 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+      - name: Decode keystore
+        run: base64 -d release.p12.b64 > release.p12
+      - name: Build
+        env:
+          RUN: ${{ github.run_number }}
+        run: gradle assembleRelease --no-daemon -Pvc=$((RUN + 100))
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_number }}
+        run: |
+          TAG="v$((RUN + 100))"
+          cp app/build/outputs/apk/release/app-release.apk iosvolume.apk
+          gh release create "$TAG" iosvolume.apk --title "iOS Volume $TAG" --notes "Signed release APK" --latest

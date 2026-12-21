@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">iOS Volume</string>
+    <string name="service_desc">Показывает панель громкости в стиле iOS вместо системной. Скриншот экрана используется только для размытия фона панели и не сохраняется.</string>
+</resources>
