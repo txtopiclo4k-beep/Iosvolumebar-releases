@@ -7,6 +7,7 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 
 class ConfigProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
@@ -35,11 +36,31 @@ class ConfigProvider : ContentProvider() {
     override fun getType(uri: Uri): String? = null
 }
 
+object Mirror {
+    fun push(c: Context) {
+        try {
+            val p = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+            val s = p.all.entries.filter { it.value is Int }.joinToString(";") { it.key + "=" + it.value }
+            Settings.Global.putString(c.contentResolver, "iosvol_cfg", s)
+        } catch (e: Throwable) {}
+    }
+}
+
 object RemoteCfg {
     private val uri = Uri.parse("content://com.example.iosvolume.cfg/cfg")
 
     fun map(ctx: Context): Map<String, Int> {
         val m = HashMap<String, Int>()
+        try {
+            val s = Settings.Global.getString(ctx.contentResolver, "iosvol_cfg")
+            if (!s.isNullOrEmpty()) {
+                for (kv in s.split(';')) {
+                    val i = kv.indexOf('=')
+                    if (i > 0) kv.substring(i + 1).toIntOrNull()?.let { m[kv.substring(0, i)] = it }
+                }
+            }
+        } catch (e: Throwable) {}
+        if (m.isNotEmpty()) return m
         try {
             ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
                 while (c.moveToNext()) m[c.getString(0)] = c.getInt(1)
@@ -60,5 +81,12 @@ object RemoteCfg {
         try {
             ctx.contentResolver.call(Uri.parse("content://com.example.iosvolume.cfg"), method, arg, null)
         } catch (e: Throwable) {}
+    }
+
+    fun publish(ctx: Context, diag: String?) {
+        try { Settings.Global.putString(ctx.contentResolver, "iosvol_hb", System.currentTimeMillis().toString()) } catch (e: Throwable) {}
+        if (diag == null) { send(ctx, "ping", null); return }
+        try { Settings.Global.putString(ctx.contentResolver, "iosvol_diag", diag.take(8000)) } catch (e: Throwable) {}
+        send(ctx, "diag", diag)
     }
 }

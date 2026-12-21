@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.ClipDrawable
@@ -37,6 +38,7 @@ class MainActivity : Activity() {
     private var previewLevel = 60
     private var apkUrl: String? = null
     private var dlId = -1L
+    private var grantTried = false
     private val dp get() = resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
     private val relBase = "https://github.com/txtopiclo4k-beep/Iosvolumebar-releases/releases"
@@ -153,10 +155,27 @@ class MainActivity : Activity() {
         } catch (e: Exception) { false }
     }
 
+    private fun gl(key: String): String? = try { Settings.Global.getString(contentResolver, key) } catch (e: Throwable) { null }
+
     private fun sysUiAlive(): Boolean {
-        val hb = getSharedPreferences("state", MODE_PRIVATE).getLong("hb", 0L)
+        val hb1 = getSharedPreferences("state", MODE_PRIVATE).getLong("hb", 0L)
+        val hb2 = gl("iosvol_hb")?.toLongOrNull() ?: 0L
         val boot = System.currentTimeMillis() - SystemClock.elapsedRealtime()
-        return hb > boot
+        return maxOf(hb1, hb2) > boot
+    }
+
+    private fun hasSecure() = checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED
+
+    private fun ensureSecure() {
+        if (hasSecure()) { Mirror.push(this); return }
+        if (grantTried) return
+        grantTried = true
+        Thread {
+            try {
+                Runtime.getRuntime().exec(arrayOf("su", "-c", "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")).waitFor()
+            } catch (e: Exception) {}
+            runOnUiThread { Mirror.push(this); rebuildStatus() }
+        }.start()
     }
 
     private fun row(ok: Boolean, label: String): LinearLayout = LinearLayout(this).apply {
@@ -175,10 +194,11 @@ class MainActivity : Activity() {
         plaque.addView(row(m, "Модуль LSPosed включён для этого приложения"))
         plaque.addView(row(s, "Модуль работает в SystemUI"))
         plaque.addView(row(b, "Системный блюр доступен"))
+        plaque.addView(row(hasSecure(), "Настройки передаются в SystemUI (нужен root)"))
         if (!m) plaque.addView(txt("В LSPosed включите модуль «iOS Volume» и отметьте в области действия «Система» (com.android.systemui) и это приложение, потом перезапустите телефон.", 12f))
-        else if (!s) plaque.addView(txt("Перезапустите телефон после включения модуля для SystemUI. Если не помогает, нажмите кнопку диагностики.", 12f))
-        val d = getSharedPreferences("state", MODE_PRIVATE).getString("diag", null)
-        diagView.text = d ?: "Диагностики пока нет: SystemUI ещё не отвечал."
+        else if (!s) plaque.addView(txt("Перезапустите телефон после включения модуля для SystemUI. Если не помогает — откройте «Диагностика» и пришлите её текст.", 12f))
+        val d = getSharedPreferences("state", MODE_PRIVATE).getString("diag", null) ?: gl("iosvol_diag")
+        diagView.text = d ?: "Диагностики пока нет: SystemUI ещё не отвечал. Версия сборки ${currentCode()}."
     }
 
     private fun confirmRoot() {
@@ -213,7 +233,7 @@ class MainActivity : Activity() {
         plaque = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         head.addView(plaque)
         diagView = txt("", 11f, false, Color.rgb(170, 170, 178)).apply { setTextIsSelectable(true); visibility = View.GONE }
-        head.addView(btn("Диагностика") { diagView.visibility = if (diagView.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
+        head.addView(btn("Диагностика") { rebuildStatus(); diagView.visibility = if (diagView.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
         head.addView(diagView)
         root.addView(head)
 
@@ -235,11 +255,12 @@ class MainActivity : Activity() {
 
         val p0 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val c0 = card()
-        c0.addView(txt("Где показывать панель", 16f, true))
+        c0.addView(txt("Где показывать панель (в портрете)", 16f, true))
         c0.addView(group("pos", 200, listOf("Слева", "Сверху", "Справа", "Снизу"), 2))
         c0.addView(seek("off", "Смещение вдоль края", 0, 100, 50, "%"))
         c0.addView(seek("size", "Толщина панели", 50, 180, 100, "%"))
         c0.addView(seek("plen", "Длина панели", 50, 200, 100, "%"))
+        c0.addView(txt("В альбомной ориентации панель всегда появляется сверху по центру и без иконки.", 12f))
         p0.addView(c0)
 
         val p1 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -440,6 +461,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        ensureSecure()
         rebuildStatus()
     }
 }

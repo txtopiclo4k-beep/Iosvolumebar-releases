@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -22,17 +21,24 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 class VolumeUi(private val ctx: Context) {
+    var logger: ((String) -> Unit)? = null
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val handler = Handler(Looper.getMainLooper())
     private val panel = GlassPanelView(ctx)
     private val lp = WindowManager.LayoutParams()
     private var cfg = Cfg.S(0, 2, 100, 10, 2, 50, 100, 100)
-    private var winType = 2024
+    private var winType = 2020
+    private var ePos = 2
+    private var eOff = 50
+    private var iconOn = true
     private var attached = false
     private var collapsed = false
     private var attachTime = 0L
     private var lastEvent = 0L
+    private var lastKey = -1
+    private var lastKeyTime = 0L
+    private var firstLogged = false
     private var useSys = false
     private var blurPair: Pair<View, WindowManager.LayoutParams>? = null
     private var mixerBlur: Pair<View, WindowManager.LayoutParams>? = null
@@ -44,7 +50,7 @@ class VolumeUi(private val ctx: Context) {
 
     private val dens get() = ctx.resources.displayMetrics.density
     private val pad get() = (28 * dens).toInt()
-    private val vertical get() = cfg.pos == 0 || cfg.pos == 2
+    private val vertical get() = ePos == 0 || ePos == 2
     private val thin get() = (12 * dens).toInt()
     private val thick get() = (64 * dens * cfg.size / 100f).toInt()
     private val hide = Runnable { fadeOut() }
@@ -108,18 +114,19 @@ class VolumeUi(private val ctx: Context) {
     }
 
     private fun addWin(v: View, p: WindowManager.LayoutParams): Boolean {
-        return try {
-            p.type = winType
-            wm.addView(v, p)
-            true
-        } catch (e: Throwable) {
+        val order = linkedSetOf(winType, 2020, 2024, 2038, 2010)
+        for (t in order) {
             try {
-                winType = 2038
-                p.type = winType
+                p.type = t
                 wm.addView(v, p)
-                true
-            } catch (e2: Throwable) { false }
+                if (winType != t) logger?.invoke("тип окна $t")
+                winType = t
+                return true
+            } catch (e: Throwable) {
+                logger?.invoke("addView type=$t: ${e.javaClass.simpleName} ${e.message}")
+            }
         }
+        return false
     }
 
     private fun addBlur(x: Int, y: Int, w: Int, h: Int, radius: Int): Pair<View, WindowManager.LayoutParams>? {
@@ -190,11 +197,11 @@ class VolumeUi(private val ctx: Context) {
         val ch = lp.height - 2 * pad
         lp.gravity = Gravity.TOP or Gravity.START
         if (vertical) {
-            lp.y = (sh - ch) * cfg.off / 100 - pad
-            lp.x = (if (cfg.pos == 0) margin() else sw - margin() - cw) - pad
+            lp.y = (sh - ch) * eOff / 100 - pad
+            lp.x = (if (ePos == 0) margin() else sw - margin() - cw) - pad
         } else {
-            lp.x = (sw - cw) * cfg.off / 100 - pad
-            lp.y = (if (cfg.pos == 1) margin() else sh - margin() - ch) - pad
+            lp.x = (sw - cw) * eOff / 100 - pad
+            lp.y = (if (ePos == 1) margin() else sh - margin() - ch) - pad
         }
     }
 
@@ -206,18 +213,25 @@ class VolumeUi(private val ctx: Context) {
 
     private fun setShift(f: Float) {
         val px = 20 * dens * f
-        panel.translationX = when (cfg.pos) { 0 -> -px; 2 -> px; else -> 0f }
-        panel.translationY = when (cfg.pos) { 1 -> -px; 3 -> px; else -> 0f }
+        panel.translationX = when (ePos) { 0 -> -px; 2 -> px; else -> 0f }
+        panel.translationY = when (ePos) { 1 -> -px; 3 -> px; else -> 0f }
     }
 
-    fun onVolume(stream: Int, value: Int) {
+    fun onVolume(stream: Int, value: Int, src: String) {
+        val key = stream * 1000 + value
+        val now = SystemClock.uptimeMillis()
+        if (key == lastKey && now - lastKeyTime < 200) return
+        lastKey = key
+        lastKeyTime = now
+        if (!firstLogged) { firstLogged = true; logger?.invoke("первое событие громкости ($src): stream=$stream value=$value") }
         if (mixerOpen) return
         val max = am.getStreamMaxVolume(stream).coerceAtLeast(1)
         val level = (value.toFloat() / max).coerceIn(0f, 1f)
-        val now = SystemClock.uptimeMillis()
         val newPress = now - lastEvent > 400
         lastEvent = now
-        handler.post { show(level, newPress) }
+        handler.post {
+            try { show(level, newPress) } catch (t: Throwable) { logger?.invoke("show: " + t.javaClass.simpleName + " " + t.message) }
+        }
     }
 
     private fun show(level: Float, newPress: Boolean) {
@@ -245,14 +259,18 @@ class VolumeUi(private val ctx: Context) {
     private fun attach(level: Float) {
         anim?.cancel()
         collapsed = false
+        val land = screenW() > screenH()
+        ePos = if (land) 1 else cfg.pos
+        eOff = if (land) 50 else cfg.off
+        iconOn = !land
         applyLayout()
         panel.mode = cfg.style
         panel.vertical = vertical
-        panel.edge = cfg.pos
+        panel.edge = ePos
         panel.pad = pad
         panel.fullThick = thick
         panel.backdrop = null
-        panel.expand = 1f
+        panel.expand = if (iconOn) 1f else 0f
         panel.setLevel(level, false)
         panel.alpha = 0f
         panel.scaleX = 1f; panel.scaleY = 1f
@@ -263,7 +281,7 @@ class VolumeUi(private val ctx: Context) {
             if (blurPair == null) useSys = false
         }
         panel.sys = useSys
-        if (!addWin(panel, lp)) { removeBlur(); return }
+        if (!addWin(panel, lp)) { removeBlur(); logger?.invoke("панель не добавлена"); return }
         attached = true
         attachTime = SystemClock.uptimeMillis()
         panel.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(260)
@@ -282,7 +300,7 @@ class VolumeUi(private val ctx: Context) {
                 val v = (it.animatedValue as Int).coerceAtLeast(2)
                 if (vertical) lp.width = v + 2 * pad else lp.height = v + 2 * pad
                 placeLp()
-                panel.expand = ((v - thin).toFloat() / (thick - thin).coerceAtLeast(1)).coerceIn(0f, 1f)
+                if (iconOn) panel.expand = ((v - thin).toFloat() / (thick - thin).coerceAtLeast(1)).coerceIn(0f, 1f)
                 if (attached) {
                     try { wm.updateViewLayout(panel, lp) } catch (e: Throwable) {}
                     syncBlur()
@@ -295,8 +313,8 @@ class VolumeUi(private val ctx: Context) {
     private fun fadeOut() {
         if (mixerOpen) return
         val px = 16 * dens
-        val tx = when (cfg.pos) { 0 -> -px; 2 -> px; else -> 0f }
-        val ty = when (cfg.pos) { 1 -> -px; 3 -> px; else -> 0f }
+        val tx = when (ePos) { 0 -> -px; 2 -> px; else -> 0f }
+        val ty = when (ePos) { 1 -> -px; 3 -> px; else -> 0f }
         tick(360)
         panel.animate().alpha(0f).translationX(tx).translationY(ty).setDuration(220).withEndAction {
             if (attached && !mixerOpen) {
@@ -368,13 +386,14 @@ class VolumeUi(private val ctx: Context) {
         val hpx = box.measuredHeight
         box.layout(0, 0, wpx, hpx)
         val gap = (margin() + thick + 8 * d).toInt()
-        val left: Int; val top: Int
-        when (cfg.pos) {
-            0 -> { left = gap; top = (sh - hpx) / 2 }
-            2 -> { left = (sw - gap - wpx).coerceAtLeast(0); top = (sh - hpx) / 2 }
-            1 -> { left = (sw - wpx) / 2; top = gap }
-            else -> { left = (sw - wpx) / 2; top = sh - gap - hpx }
+        val left: Int; val top0: Int
+        when (ePos) {
+            0 -> { left = gap; top0 = (sh - hpx) / 2 }
+            2 -> { left = (sw - gap - wpx).coerceAtLeast(0); top0 = (sh - hpx) / 2 }
+            1 -> { left = (sw - wpx) / 2; top0 = gap }
+            else -> { left = (sw - wpx) / 2; top0 = sh - gap - hpx }
         }
+        val top = top0.coerceIn(0, maxOf(0, sh - hpx))
         mixer = box
         if (useSys) {
             val ins = (8 * d).toInt()

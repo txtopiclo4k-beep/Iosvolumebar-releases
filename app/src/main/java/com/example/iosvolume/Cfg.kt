@@ -15,7 +15,10 @@ object Cfg {
     }
 
     fun get(c: Context, key: String, def: Int) = p(c).getInt(key, def)
-    fun put(c: Context, key: String, v: Int) { p(c).edit().putInt(key, v).apply() }
+    fun put(c: Context, key: String, v: Int) {
+        p(c).edit().putInt(key, v).apply()
+        Mirror.push(c)
+    }
 
     fun rect(pos: Int, sw: Int, sh: Int, thick: Int, len: Int, m: Int, off: Int): Rect {
         val ay = (sh - len) * off / 100
