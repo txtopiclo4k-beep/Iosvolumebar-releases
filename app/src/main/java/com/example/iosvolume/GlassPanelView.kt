@@ -41,6 +41,7 @@ class GlassPanelView(context: Context) : View(context) {
     private val d = resources.displayMetrics.density
     var mode = 0
     var vertical = true
+    var reverse = false
     var edge = 2
     var fullThick = 0
     var pad = 0
@@ -114,7 +115,7 @@ class GlassPanelView(context: Context) : View(context) {
         }
         val iw = (width - 2 * pad).coerceAtLeast(1)
         val ih = (height - 2 * pad).coerceAtLeast(1)
-        val f = if (vertical) 1f - (e.y - pad) / ih else (e.x - pad) / iw
+        val f = if (vertical) 1f - (e.y - pad) / ih else if (reverse) 1f - (e.x - pad) / iw else (e.x - pad) / iw
         val v = f.coerceIn(0f, 1f)
         anim?.cancel()
         level = v
@@ -193,6 +194,11 @@ class GlassPanelView(context: Context) : View(context) {
             val top = h * (1f - lv)
             if (h - top > 1f) p.shader = LinearGradient(0f, top, 0f, h, Color.WHITE, dark, Shader.TileMode.CLAMP) else p.color = Color.WHITE
             c.drawRect(0f, top, w, h, p)
+        } else if (reverse) {
+            val rt = w * lv
+            val lf = w - rt
+            if (rt > 1f) p.shader = LinearGradient(w, 0f, lf, 0f, dark, Color.WHITE, Shader.TileMode.CLAMP) else p.color = Color.WHITE
+            c.drawRect(lf, 0f, w, h, p)
         } else {
             val rt = w * lv
             if (rt > 1f) p.shader = LinearGradient(0f, 0f, rt, 0f, dark, Color.WHITE, Shader.TileMode.CLAMP) else p.color = Color.WHITE

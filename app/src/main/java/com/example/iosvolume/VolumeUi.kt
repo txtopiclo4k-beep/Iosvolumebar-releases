@@ -45,6 +45,8 @@ class VolumeUi(private val ctx: Context) {
     private var lastKey = -1
     private var lastKeyTime = 0L
     private var firstLogged = false
+    private var blurLogged = false
+    private var blurDisabled = false
     private var useSys = false
     private var blurWin: BlurWin? = null
     private var mixerBlur: BlurWin? = null
@@ -115,7 +117,7 @@ class VolumeUi(private val ctx: Context) {
     private fun blurRadiusPx() = (cfg.blur * 2.5f * dens).toInt().coerceIn(1, 400)
 
     private fun sysAvail(): Boolean {
-        if (Build.VERSION.SDK_INT < 31) return false
+        if (Build.VERSION.SDK_INT < 31 || blurDisabled) return false
         return try { wm.isCrossWindowBlurEnabled } catch (e: Throwable) { false }
     }
 
@@ -167,6 +169,19 @@ class VolumeUi(private val ctx: Context) {
             win.attributes = a
             win.setBackgroundBlurRadius(radius)
             dlg.show()
+            val decor = win.decorView
+            decor.post {
+                val sw = screenW(); val sh = screenH()
+                if (!blurLogged) {
+                    blurLogged = true
+                    logger?.invoke("окно блюра: ${decor.width}x${decor.height}, нужно ${w}x${h}")
+                }
+                if (decor.width > sw * 0.9f && decor.height > sh * 0.9f) {
+                    blurDisabled = true
+                    try { dlg.dismiss() } catch (e: Throwable) {}
+                    logger?.invoke("окно блюра развернулось на весь экран, блюр отключён")
+                }
+            }
             BlurWin(dlg, win, bg)
         } catch (e: Throwable) {
             logger?.invoke("blur: ${e.javaClass.simpleName} ${e.message}")
@@ -186,7 +201,7 @@ class VolumeUi(private val ctx: Context) {
 
     private fun syncBlur() {
         val b = blurWin ?: return
-        if (Build.VERSION.SDK_INT < 31) return
+        if (Build.VERSION.SDK_INT < 31 || blurDisabled) return
         val w = lp.width - 2 * pad
         val h = lp.height - 2 * pad
         if (w <= 0 || h <= 0) return
@@ -288,6 +303,7 @@ class VolumeUi(private val ctx: Context) {
         applyLayout()
         panel.mode = cfg.style
         panel.vertical = vertical
+        panel.reverse = land
         panel.edge = ePos
         panel.pad = pad
         panel.fullThick = thick

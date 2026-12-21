@@ -23,6 +23,7 @@ object SysUiHook {
     private val titles = LinkedHashSet<String>()
     private val stages = ArrayList<String>()
     @Volatile private var hideStock = true
+    @Volatile private var lastVolume = 0L
     private var lastCfgRead = 0L
     private var lastDiag = 0L
 
@@ -56,30 +57,42 @@ object SysUiHook {
         } catch (t: Throwable) {}
         val wmg = XposedHelpers.findClassIfExists("android.view.WindowManagerGlobal", cl)
         if (wmg != null) {
-            XposedBridge.hookAllMethods(wmg, "addView", object : XC_MethodHook() {
+            val cb = object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: XC_MethodHook.MethodHookParam) {
-                    try { onAddView(param) } catch (t: Throwable) {}
+                    try { onWindow(param) } catch (t: Throwable) {}
                 }
-            })
+            }
+            XposedBridge.hookAllMethods(wmg, "addView", cb)
+            XposedBridge.hookAllMethods(wmg, "updateViewLayout", cb)
         }
     }
 
-    private fun onAddView(param: XC_MethodHook.MethodHookParam) {
+    private fun neutralize(x: WindowManager.LayoutParams, hide: Boolean) {
+        x.flags = (x.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+            WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv() and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv()
+        x.dimAmount = 0f
+        if (Build.VERSION.SDK_INT >= 31) x.setBlurBehindRadius(0)
+        if (hide) x.alpha = 0f
+    }
+
+    private fun onWindow(param: XC_MethodHook.MethodHookParam) {
         val args = param.args ?: return
         for (x in args) {
-            if (x is WindowManager.LayoutParams) {
-                val t = x.title?.toString() ?: ""
-                if (t.contains("iOSVolume")) return
-                if (t.contains("olume", true)) {
-                    val isNew: Boolean
-                    synchronized(titles) { isNew = titles.add(t) }
-                    if (isNew) sendDiag(true)
-                    refreshHide()
-                    if (hideStock) {
-                        x.alpha = 0f
-                        x.flags = x.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    }
-                }
+            if (x !is WindowManager.LayoutParams) continue
+            val t = x.title?.toString() ?: ""
+            if (t.contains("iOSVolume")) return
+            val isVol = t.contains("olume", true) || x.type == 2020
+            val radius = if (Build.VERSION.SDK_INT >= 31) x.blurBehindRadius else 0
+            val hasBlur = (x.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0 || radius > 0
+            val hasDim = (x.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && x.dimAmount > 0f
+            val recent = SystemClock.uptimeMillis() - lastVolume < 4000
+            if (isVol || (recent && (hasBlur || hasDim))) {
+                val info = t + " type=" + x.type + " flags=0x" + Integer.toHexString(x.flags) + " " + x.width + "x" + x.height + " blur=" + radius + " dim=" + x.dimAmount
+                val isNew: Boolean
+                synchronized(titles) { isNew = titles.size < 40 && titles.add(info) }
+                if (isNew) sendDiag(true)
+                refreshHide()
+                neutralize(x, isVol && hideStock)
             }
         }
     }
@@ -101,7 +114,7 @@ object SysUiHook {
         sb.append("Android ").append(Build.VERSION.SDK_INT).append(" ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append('\n')
         sb.append("Этапы:\n")
         synchronized(stages) { for (s in stages) sb.append(" - ").append(s).append('\n') }
-        sb.append("Окна Volume:\n")
+        sb.append("Окна громкости/блюра:\n")
         synchronized(titles) { for (t in titles) sb.append(" - ").append(t).append('\n') }
         sb.append("Классы:\n").append(classNames)
         RemoteCfg.publish(app, sb.toString())
@@ -153,6 +166,7 @@ object SysUiHook {
                     val st = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
                     val v = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
                     if (st >= 0 && v >= 0) {
+                        lastVolume = SystemClock.uptimeMillis()
                         try { ui.onVolume(st, v, "broadcast") } catch (t: Throwable) { XposedBridge.log(t) }
                     }
                 }
@@ -182,6 +196,7 @@ object SysUiHook {
                             val v = am.getStreamVolume(streams[i])
                             if (v != last[i]) {
                                 last[i] = v
+                                lastVolume = SystemClock.uptimeMillis()
                                 ui.onVolume(streams[i], v, "poll")
                             }
                         }
