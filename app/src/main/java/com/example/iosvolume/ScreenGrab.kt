@@ -5,16 +5,16 @@ import android.graphics.Rect
 import android.os.IBinder
 
 // Screen capture inside SystemUI. Path 1 mirrors SystemUI's own ImageCaptureImpl
-// (IWindowManager.captureDisplay + sync listener); path 2 is the older direct SurfaceControl call.
+// (IWindowManager.captureDisplay + sync listener); path 2 is a direct SurfaceControl-style call.
+// Android 17 moved the hidden capture classes from android.window.ScreenCapture to
+// android.window.ScreenCaptureInternal, so both names are tried.
 object ScreenGrab {
     @Volatile var err = ""
     @Volatile var path = ""
     private var mode = 0
     private var wmSvc: Any? = null
     private var token: IBinder? = null
-    private var owner: Class<*>? = null
-    private var argsCls: Class<*>? = null
-    private var bCls: Class<*>? = null
+    private val owners = arrayOf("android.window.ScreenCaptureInternal", "android.window.ScreenCapture", "android.view.SurfaceControl")
 
     fun grab(crop: Rect, w: Int, h: Int): Bitmap? {
         if (mode != 2) {
@@ -30,6 +30,8 @@ object ScreenGrab {
         return viaSf(crop, w, h)
     }
 
+    private fun findClass(name: String): Class<*>? = try { Class.forName(name) } catch (e: Throwable) { null }
+
     private fun viaWm(crop: Rect, w: Int, h: Int): Bitmap? {
         try {
             val d = '$'
@@ -39,8 +41,16 @@ object ScreenGrab {
                 wmSvc = svc
             }
             if (svc == null) { err = "нет IWindowManager"; return null }
-            val sc = Class.forName("android.window.ScreenCapture")
-            val bc = Class.forName("android.window.ScreenCapture" + d + "CaptureArgs" + d + "Builder")
+            var sc: Class<*>? = null
+            var bc: Class<*>? = null
+            for (n in owners) {
+                val b = findClass(n + d + "CaptureArgs" + d + "Builder")
+                val s = findClass(n)
+                if (b != null && s != null && try { s.getMethod("createSyncCaptureListener"); true } catch (e: Throwable) { false }) {
+                    sc = s; bc = b; break
+                }
+            }
+            if (sc == null || bc == null) { err = "нет CaptureArgs.Builder ни в одном из " + owners.joinToString(); return null }
             val b = bc.getConstructor().newInstance()
             bc.getMethod("setSourceCrop", Rect::class.java).invoke(b, crop)
             val scale = w.toFloat() / crop.width().coerceAtLeast(1)
@@ -66,29 +76,35 @@ object ScreenGrab {
         }
     }
 
+    private fun displayToken(): IBinder? {
+        val sc = Class.forName("android.view.SurfaceControl")
+        try {
+            val t = sc.getMethod("getInternalDisplayToken").invoke(null) as? IBinder
+            if (t != null) return t
+        } catch (e: Throwable) {}
+        val ids = sc.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
+        if (ids != null && ids.isNotEmpty()) {
+            return sc.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType).invoke(null, ids[0]) as? IBinder
+        }
+        return null
+    }
+
     private fun viaSf(crop: Rect, w: Int, h: Int): Bitmap? {
         try {
             val d = '$'
-            if (token == null) {
-                val sc = Class.forName("android.view.SurfaceControl")
-                token = sc.getMethod("getInternalDisplayToken").invoke(null) as? IBinder
-            }
+            if (token == null) token = displayToken()
             val tk = token
             if (tk == null) { err = "нет токена дисплея"; return null }
-            if (owner == null) {
-                for (n in arrayOf("android.window.ScreenCapture", "android.view.SurfaceControl")) {
-                    try {
-                        argsCls = Class.forName(n + d + "DisplayCaptureArgs")
-                        bCls = Class.forName(n + d + "DisplayCaptureArgs" + d + "Builder")
-                        owner = Class.forName(n)
-                        break
-                    } catch (e: Throwable) {}
-                }
+            var o: Class<*>? = null
+            var ac: Class<*>? = null
+            var bc: Class<*>? = null
+            for (n in owners) {
+                val a = findClass(n + d + "DisplayCaptureArgs")
+                val b = findClass(n + d + "DisplayCaptureArgs" + d + "Builder")
+                val s = findClass(n)
+                if (a != null && b != null && s != null) { o = s; ac = a; bc = b; break }
             }
-            val o = owner
-            val ac = argsCls
-            val bc = bCls
-            if (o == null || ac == null || bc == null) { err = "нет класса DisplayCaptureArgs"; return null }
+            if (o == null || ac == null || bc == null) { err = "нет DisplayCaptureArgs"; return null }
             val b = bc.getConstructor(IBinder::class.java).newInstance(tk)
             bc.getMethod("setSourceCrop", Rect::class.java).invoke(b, crop)
             bc.getMethod("setSize", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType).invoke(b, w, h)
