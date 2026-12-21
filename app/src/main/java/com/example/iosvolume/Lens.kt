@@ -22,6 +22,7 @@ class Lens {
         if (Build.VERSION.SDK_INT < 33) return false
         try {
             val bs = BitmapShader(bmp, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR)
+            bs.setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
             val m = Matrix()
             m.setRectToRect(RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()), dest, Matrix.ScaleToFit.FILL)
             bs.setLocalMatrix(m)
