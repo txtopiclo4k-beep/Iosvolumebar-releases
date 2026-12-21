@@ -8,7 +8,7 @@
         android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <meta-data android:name="xposedmodule" android:value="true"/>
-        <meta-data android:name="xposeddescription" android:value="iOS Volume: включает системный блюр панели громкости в приложении"/>
+        <meta-data android:name="xposeddescription" android:value="iOS Volume: панель громкости в SystemUI"/>
         <meta-data android:name="xposedminversion" android:value="82"/>
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope"/>
         <activity android:name=".MainActivity" android:exported="true">
@@ -17,17 +17,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <service
-            android:name=".VolumeService"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService"/>
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_config"/>
-        </service>
+        <provider
+            android:name=".ConfigProvider"
+            android:authorities="com.example.iosvolume.cfg"
+            android:exported="true"/>
     </application>
 </manifest>

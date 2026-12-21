@@ -188,8 +188,17 @@ class GlassPanelView(context: Context) : View(context) {
         c.drawRoundRect(0f, 0f, w, h, r, r, p)
         if (mode == 0) { p.shader = hi; c.drawRoundRect(0f, 0f, w, h, r, r, p); p.shader = null }
         c.save(); c.clipPath(clip)
-        p.color = if (mode == 2) Color.WHITE else Color.argb(238, 255, 255, 255)
-        if (vertical) c.drawRect(0f, h * (1f - lv), w, h, p) else c.drawRect(0f, 0f, w * lv, h, p)
+        val dark = Color.rgb(78, 78, 84)
+        if (vertical) {
+            val top = h * (1f - lv)
+            if (h - top > 1f) p.shader = LinearGradient(0f, top, 0f, h, Color.WHITE, dark, Shader.TileMode.CLAMP) else p.color = Color.WHITE
+            c.drawRect(0f, top, w, h, p)
+        } else {
+            val rt = w * lv
+            if (rt > 1f) p.shader = LinearGradient(0f, 0f, rt, 0f, dark, Color.WHITE, Shader.TileMode.CLAMP) else p.color = Color.WHITE
+            c.drawRect(0f, 0f, rt, h, p)
+        }
+        p.shader = null
         c.restore()
         p.style = Paint.Style.STROKE
         if (mode == 0) {
@@ -210,7 +219,7 @@ class GlassPanelView(context: Context) : View(context) {
             drawIcon(c, cx, cy, s, Color.argb((a * 255).toInt(), 255, 255, 255))
             c.save()
             if (vertical) c.clipRect(0f, h * (1f - lv), w, h) else c.clipRect(0f, 0f, w * lv, h)
-            drawIcon(c, cx, cy, s, Color.argb((a * 255).toInt(), 70, 70, 75))
+            drawIcon(c, cx, cy, s, Color.argb((a * 255).toInt(), 40, 40, 46))
             c.restore()
         }
         c.restore()

@@ -1,7 +1,6 @@
 package com.example.iosvolume
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -9,10 +8,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.graphics.*
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -24,11 +27,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 class MainActivity : Activity() {
-    private lateinit var status: TextView
+    private lateinit var plaque: LinearLayout
+    private lateinit var diagView: TextView
     private lateinit var box: FrameLayout
     private lateinit var result: TextView
     private lateinit var dlBtn: Button
-    private lateinit var rootInfo: TextView
     private lateinit var pages: List<LinearLayout>
     private lateinit var tabs: List<VIcon>
     private var previewLevel = 60
@@ -36,7 +39,6 @@ class MainActivity : Activity() {
     private var dlId = -1L
     private val dp get() = resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
-    private val purple = Color.rgb(124, 77, 255)
     private val relBase = "https://github.com/txtopiclo4k-beep/Iosvolumebar-releases/releases"
     private val apiLatest = "https://api.github.com/repos/txtopiclo4k-beep/Iosvolumebar-releases/releases/latest"
 
@@ -44,6 +46,12 @@ class MainActivity : Activity() {
         cornerRadius = radiusDp * dp
         setColor(fill)
         if (stroke != null) setStroke(1, stroke)
+    }
+
+    private fun gradBg(radiusDp: Int) = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(Color.rgb(78, 78, 84), Color.rgb(12, 12, 14))).apply {
+        cornerRadius = radiusDp * dp
+        setStroke(1, Color.rgb(96, 96, 104))
     }
 
     private val receiver = object : BroadcastReceiver() {
@@ -74,22 +82,30 @@ class MainActivity : Activity() {
 
     private fun btn(t: String, f: () -> Unit) = Button(this).apply {
         text = t; isAllCaps = false; setTextColor(Color.WHITE)
-        background = round(purple, 14)
+        background = gradBg(14)
         setOnClickListener { f() }
     }
 
-    private fun tint(sb: SeekBar) {
-        val cs = ColorStateList.valueOf(purple)
-        sb.progressTintList = cs
-        sb.thumbTintList = cs
-        sb.progressBackgroundTintList = ColorStateList.valueOf(Color.rgb(60, 60, 66))
+    private fun styleSeek(sb: SeekBar) {
+        val bg = GradientDrawable().apply { cornerRadius = px(3).toFloat(); setColor(Color.rgb(48, 48, 54)); setSize(1, px(6)) }
+        val fg = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(70, 70, 76), Color.WHITE))
+            .apply { cornerRadius = px(3).toFloat(); setSize(1, px(6)) }
+        val clip = ClipDrawable(fg, Gravity.START, ClipDrawable.HORIZONTAL)
+        val ld = LayerDrawable(arrayOf<Drawable>(bg, clip))
+        ld.setId(0, android.R.id.background)
+        ld.setId(1, android.R.id.progress)
+        sb.progressDrawable = ld
+        val th = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.WHITE, Color.rgb(110, 110, 118)))
+        th.shape = GradientDrawable.OVAL
+        th.setSize(px(22), px(22))
+        sb.thumb = th
     }
 
     private fun group(key: String, base: Int, items: List<String>, def: Int) = RadioGroup(this).apply {
         items.forEachIndexed { i, s ->
             addView(RadioButton(context).apply {
                 id = base + i; text = s; setTextColor(Color.WHITE)
-                buttonTintList = ColorStateList.valueOf(purple)
+                buttonTintList = ColorStateList.valueOf(Color.WHITE)
             })
         }
         check(base + Cfg.get(context, key, def))
@@ -103,7 +119,7 @@ class MainActivity : Activity() {
         val sb = SeekBar(this).apply {
             this.max = max - min
             progress = v - min
-            tint(this)
+            styleSeek(this)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                     tv.text = "$title: ${p + min}$unit"
@@ -122,7 +138,7 @@ class MainActivity : Activity() {
 
     private fun showTab(i: Int) {
         pages.forEachIndexed { k, p -> p.visibility = if (k == i) View.VISIBLE else View.GONE }
-        tabs.forEachIndexed { k, b -> b.color = if (k == i) purple else Color.rgb(140, 140, 150) }
+        tabs.forEachIndexed { k, b -> b.color = if (k == i) Color.WHITE else Color.rgb(110, 110, 118) }
     }
 
     private fun moduleActive(): Boolean {
@@ -137,8 +153,36 @@ class MainActivity : Activity() {
         } catch (e: Exception) { false }
     }
 
+    private fun sysUiAlive(): Boolean {
+        val hb = getSharedPreferences("state", MODE_PRIVATE).getLong("hb", 0L)
+        val boot = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+        return hb > boot
+    }
+
+    private fun row(ok: Boolean, label: String): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, px(4), 0, px(4))
+        addView(VIcon(context, if (ok) 10 else 11).apply { gradient = true }, LinearLayout.LayoutParams(px(30), px(30)))
+        addView(txt(label, 14f).apply { setPadding(px(10), 0, 0, 0) })
+    }
+
+    private fun rebuildStatus() {
+        plaque.removeAllViews()
+        val m = moduleActive()
+        val s = sysUiAlive()
+        val b = blurEnabledNow()
+        plaque.addView(row(m, "Модуль LSPosed включён для этого приложения"))
+        plaque.addView(row(s, "Модуль работает в SystemUI"))
+        plaque.addView(row(b, "Системный блюр доступен"))
+        if (!m) plaque.addView(txt("В LSPosed включите модуль «iOS Volume» и отметьте в области действия «Система» (com.android.systemui) и это приложение, потом перезапустите телефон.", 12f))
+        else if (!s) plaque.addView(txt("Перезапустите телефон после включения модуля для SystemUI. Если не помогает, нажмите кнопку диагностики.", 12f))
+        val d = getSharedPreferences("state", MODE_PRIVATE).getString("diag", null)
+        diagView.text = d ?: "Диагностики пока нет: SystemUI ещё не отвечал."
+    }
+
     private fun confirmRoot() {
-        AlertDialog.Builder(this)
+        android.app.AlertDialog.Builder(this)
             .setTitle("Перезапуск графики")
             .setMessage("Нужен root. Будет включена поддержка блюра в композиторе и перезапущен SurfaceFlinger: экран моргнёт, интерфейс на несколько секунд перезагрузится. Настройка слетит после перезагрузки телефона. Продолжить?")
             .setPositiveButton("Да") { _, _ -> runRoot() }
@@ -147,17 +191,11 @@ class MainActivity : Activity() {
     }
 
     private fun runRoot() {
-        rootInfo.text = "Выполняю…"
         Thread {
-            val msg = try {
+            try {
                 val cmd = "resetprop ro.surface_flinger.supports_background_blur 1; resetprop ro.sf.blurs_are_expensive 0; resetprop persist.sys.sf.disable_blurs 0; setprop ctl.restart surfaceflinger"
-                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-                val code = p.waitFor()
-                "Команда выполнена, код $code"
-            } catch (e: Exception) {
-                "root недоступен: ${e.javaClass.simpleName}: ${e.message}"
-            }
-            runOnUiThread { rootInfo.text = msg }
+                Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor()
+            } catch (e: Exception) {}
         }.start()
     }
 
@@ -172,9 +210,11 @@ class MainActivity : Activity() {
         }
         val head = card()
         head.addView(txt("iOS Volume", 26f, true))
-        status = txt("", 14f)
-        head.addView(status)
-        head.addView(btn("Включить службу в спец. возможностях") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        plaque = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        head.addView(plaque)
+        diagView = txt("", 11f, false, Color.rgb(170, 170, 178)).apply { setTextIsSelectable(true); visibility = View.GONE }
+        head.addView(btn("Диагностика") { diagView.visibility = if (diagView.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
+        head.addView(diagView)
         root.addView(head)
 
         val prev = card()
@@ -184,7 +224,7 @@ class MainActivity : Activity() {
         prev.addView(txt("Уровень громкости в примере", 13f))
         prev.addView(SeekBar(this).apply {
             max = 100; progress = previewLevel
-            tint(this)
+            styleSeek(this)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { previewLevel = p; refreshPreview() }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
@@ -208,23 +248,24 @@ class MainActivity : Activity() {
         c1.addView(group("style", 100, listOf("Liquid Glass", "Обычный блюр", "Без блюра"), 0))
         c1.addView(seek("blur", "Сила блюра", 1, 25, 10, ""))
         c1.addView(seek("sec", "Время показа", 1, 8, 3, " с"))
-        c1.addView(txt(if (moduleActive()) "LSPosed-модуль: активен ✅" else "LSPosed-модуль: не активен (включите его в LSPosed для этого приложения и перезапустите его)", 13f))
-        c1.addView(txt(
-            if (blurEnabledNow()) "Системный блюр: доступен — фон размывается в реальном времени на полной частоте экрана."
-            else "Системный блюр: выключен (экономия энергии, опция «Разрешить размытие на уровне окон» в меню разработчика или нет поддержки в композиторе). Пока используются скриншоты — около 3 кадров в секунду.", 13f))
+        c1.addView(CheckBox(this).apply {
+            text = "Скрывать стандартную панель громкости системы"
+            setTextColor(Color.WHITE)
+            buttonTintList = ColorStateList.valueOf(Color.WHITE)
+            isChecked = Cfg.get(context, "hide", 1) == 1
+            setOnCheckedChangeListener { _, b -> Cfg.put(context, "hide", if (b) 1 else 0) }
+        })
+        c1.addView(txt("Блюр делает сама система в реальном времени, поэтому он рисуется на полной частоте экрана. Если в плашке выше стоит крестик у «Системный блюр», включите «Разрешить размытие на уровне окон» в меню разработчика или нажмите кнопку ниже.", 13f))
         c1.addView(btn("Включить системный блюр (root)") { confirmRoot() })
-        rootInfo = txt("", 13f)
-        c1.addView(rootInfo)
         p1.addView(c1)
 
         val p2 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val c2 = card()
         c2.addView(txt("Меню громкости", 16f, true))
-        c2.addView(txt("Удерживайте панель громкости пальцем — откроется меню из вертикальных стеклянных ползунков. Под каждым — иконка и подпись: медиа, звонок, уведомления, будильник, разговор, система. Закрыть можно касанием вне меню.", 14f))
+        c2.addView(txt("Удерживайте панель громкости пальцем — откроется меню из вертикальных стеклянных ползунков. Закрыть можно касанием вне меню.", 14f))
         c2.addView(seek("msc", "Размер меню", 70, 200, 100, "%"))
         c2.addView(txt("Для звонка и уведомлений Android может требовать доступ к режиму «Не беспокоить».", 13f))
         c2.addView(btn("Открыть доступ «Не беспокоить»") { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) })
-        c2.addView(txt("Громкость отдельных приложений Android без системных прав менять не даёт, поэтому здесь её нет.", 13f))
         p2.addView(c2)
 
         val p3 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -246,7 +287,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(px(10), px(8), px(10), px(8))
-            background = round(Color.rgb(24, 24, 28), 30, Color.rgb(60, 60, 68))
+            background = gradBg(30)
             elevation = px(12).toFloat()
         }
         tabs = listOf(6, 7, 8, 9).mapIndexed { i, k ->
@@ -399,9 +440,6 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            ?.contains(packageName) == true
-        status.text = if (enabled) "Служба включена ✅" else "Служба выключена ❌"
-        status.setTextColor(if (enabled) Color.rgb(76, 175, 80) else Color.rgb(255, 82, 82))
+        rebuildStatus()
     }
 }

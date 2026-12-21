@@ -8,6 +8,8 @@ public abstract class XC_MethodHook {
     protected void afterHookedMethod(MethodHookParam param) throws Throwable {}
 
     public static class MethodHookParam {
+        public Object thisObject;
+        public Object[] args;
         private Object result;
         public Object getResult() { return result; }
         public void setResult(Object r) { result = r; }

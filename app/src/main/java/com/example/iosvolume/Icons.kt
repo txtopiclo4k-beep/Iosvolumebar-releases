@@ -21,7 +21,7 @@ class VIcon(context: Context, val kind: Int) : View(context) {
         c.translate((width - s) / 2f, (height - s) / 2f)
         c.scale(s, s)
         if (gradient) {
-            p.shader = LinearGradient(0f, 0f, 0f, 1f, Color.WHITE, Color.rgb(24, 24, 28), Shader.TileMode.CLAMP)
+            p.shader = LinearGradient(0f, 0f, 0f, 1f, Color.WHITE, Color.rgb(60, 60, 66), Shader.TileMode.CLAMP)
             p.color = Color.WHITE
         } else {
             p.shader = null
@@ -107,12 +107,22 @@ class VIcon(context: Context, val kind: Int) : View(context) {
                 c.drawArc(RectF(0.35f, 0.3f, 0.75f, 0.7f), -50f, 100f, false, p)
                 c.drawArc(RectF(0.45f, 0.18f, 0.95f, 0.82f), -50f, 100f, false, p)
             }
-            else -> {
+            9 -> {
                 strokeP(0.08f)
                 c.drawCircle(0.5f, 0.5f, 0.4f, p)
                 c.drawLine(0.5f, 0.28f, 0.5f, 0.68f, p)
                 c.drawLine(0.5f, 0.68f, 0.36f, 0.54f, p)
                 c.drawLine(0.5f, 0.68f, 0.64f, 0.54f, p)
+            }
+            10 -> {
+                strokeP(0.13f)
+                val ck = Path().apply { moveTo(0.18f, 0.54f); lineTo(0.42f, 0.78f); lineTo(0.84f, 0.26f) }
+                c.drawPath(ck, p)
+            }
+            else -> {
+                strokeP(0.13f)
+                c.drawLine(0.22f, 0.22f, 0.78f, 0.78f, p)
+                c.drawLine(0.78f, 0.22f, 0.22f, 0.78f, p)
             }
         }
         p.shader = null

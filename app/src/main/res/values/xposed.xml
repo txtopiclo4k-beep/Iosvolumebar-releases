@@ -2,5 +2,6 @@
 <resources>
     <array name="xposed_scope">
         <item>com.example.iosvolume</item>
+        <item>com.android.systemui</item>
     </array>
 </resources>
