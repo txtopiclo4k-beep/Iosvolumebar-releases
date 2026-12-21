@@ -7,6 +7,7 @@ import android.os.Build
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 
 const val AGSL_GLASS = """
@@ -28,7 +29,7 @@ half4 main(float2 c) {
     half4 col = img.eval(uv);
     float g = dot(col.rgb, half3(0.299, 0.587, 0.114));
     col.rgb = mix(half3(g), col.rgb, half(sat));
-    col.rgb += half3(0.10) + half3(bend * 0.22);
+    col.rgb += half3(0.06) + half3(bend * 0.18);
     col.a = 1.0;
     return col;
 }
@@ -82,6 +83,12 @@ class GlassPanelView(context: Context) : View(context) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (onLevel == null) return super.onTouchEvent(e)
         parent?.requestDisallowInterceptTouchEvent(true)
+        when (e.action) {
+            MotionEvent.ACTION_DOWN -> animate().scaleX(1.08f).scaleY(1.04f).setDuration(120)
+                .setInterpolator(DecelerateInterpolator()).start()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> animate().scaleX(1f).scaleY(1f).setDuration(320)
+                .setInterpolator(OvershootInterpolator(2.2f)).start()
+        }
         val iw = (width - 2 * pad).coerceAtLeast(1)
         val ih = (height - 2 * pad).coerceAtLeast(1)
         val f = if (vertical) 1f - (e.y - pad) / ih else (e.x - pad) / iw
@@ -223,6 +230,8 @@ class GlassBox(context: Context) : LinearLayout(context) {
     init {
         orientation = HORIZONTAL
         setWillNotDraw(false)
+        clipChildren = false
+        clipToPadding = false
     }
 
     override fun onDraw(c: Canvas) {

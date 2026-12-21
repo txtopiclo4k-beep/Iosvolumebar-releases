@@ -357,8 +357,8 @@ class VolumeService : AccessibilityService() {
         val sc = cfg.msc / 100f
         val box = GlassBox(this)
         box.mode = cfg.style
-        val bp = (12 * d * sc).toInt()
-        box.setPadding(bp, bp, bp, (10 * d * sc).toInt())
+        val bp = (14 * d * sc).toInt()
+        box.setPadding(bp, bp, bp, (12 * d * sc).toInt())
         val items = listOf(
             Triple("🎵", "Медиа", AudioManager.STREAM_MUSIC),
             Triple("🔔", "Звонок", AudioManager.STREAM_RING),
@@ -369,16 +369,22 @@ class VolumeService : AccessibilityService() {
         )
         val sw = screenW(); val sh = screenH()
         val maxW = (sw * 0.96f).toInt()
-        val colW = minOf((58 * d * sc).toInt(), (maxW - 2 * bp) / 6)
-        val sliderW = minOf((40 * d * sc).toInt(), colW - 4)
+        val sp = (6 * d).toInt()
+        val colW = minOf((66 * d * sc).toInt(), (maxW - 2 * bp) / 6)
+        val sliderW = minOf((46 * d * sc).toInt(), colW - 2 * sp - 2)
+        val sliderH = (180 * d * sc).toInt()
         val sliders = ArrayList<Pair<GlassPanelView, LinearLayout>>()
         for ((icon, name, stream) in items) {
-            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+                clipChildren = false; clipToPadding = false
+            }
             val mx = am.getStreamMaxVolume(stream).coerceAtLeast(1)
             val s = GlassPanelView(this).apply {
                 mode = cfg.style
                 vertical = true
                 expand = 0f
+                pad = sp
                 setLevel(am.getStreamVolume(stream).toFloat() / mx, false)
                 onLevel = { v ->
                     try { am.setStreamVolume(stream, Math.round(v * mx), 0) } catch (e: SecurityException) {}
@@ -386,13 +392,13 @@ class VolumeService : AccessibilityService() {
                     handler.postDelayed(closeMixer, 7000)
                 }
             }
-            col.addView(s, LinearLayout.LayoutParams(sliderW, (150 * d * sc).toInt()))
+            col.addView(s, LinearLayout.LayoutParams(sliderW + 2 * sp, sliderH + 2 * sp))
             col.addView(TextView(this).apply {
-                text = icon; textSize = 20f * sc; gravity = Gravity.CENTER
-                setPadding(0, (6 * d).toInt(), 0, 0)
+                text = icon; textSize = 24f * sc; gravity = Gravity.CENTER
+                setPadding(0, (2 * d).toInt(), 0, 0)
             })
             col.addView(TextView(this).apply {
-                text = name; textSize = 11f * sc; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                text = name; textSize = 12f * sc; setTextColor(Color.WHITE); gravity = Gravity.CENTER
                 setSingleLine(true)
                 setShadowLayer(3f, 0f, 1f, Color.argb(140, 0, 0, 0))
             })
@@ -414,9 +420,9 @@ class VolumeService : AccessibilityService() {
         mixerRect = Rect(left, top, left + wpx, top + hpx)
         mixerSliders.clear()
         for ((s, col) in sliders) {
-            val l = left + col.left + s.left
-            val t = top + col.top + s.top
-            mixerSliders.add(Pair(s, Rect(l, t, l + s.width, t + s.height)))
+            val l = left + col.left + s.left + sp
+            val t = top + col.top + s.top + sp
+            mixerSliders.add(Pair(s, Rect(l, t, l + s.width - 2 * sp, t + s.height - 2 * sp)))
         }
         mixer = box
         val full = lastFull
@@ -435,8 +441,16 @@ class VolumeService : AccessibilityService() {
             false
         }
         box.alpha = 0f
+        box.scaleX = 0.9f; box.scaleY = 0.9f
         wm.addView(box, mlp)
-        box.animate().alpha(1f).setDuration(180).start()
+        box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
+        sliders.forEachIndexed { i, pr ->
+            val col = pr.second
+            col.alpha = 0f
+            col.translationY = 24 * d
+            col.animate().alpha(1f).translationY(0f).setStartDelay(60L + i * 45L).setDuration(320)
+                .setInterpolator(OvershootInterpolator(1.3f)).start()
+        }
         mixerOpen = true
         handler.postDelayed(closeMixer, 7000)
         startRefresh()
@@ -445,10 +459,15 @@ class VolumeService : AccessibilityService() {
     private fun closeMixerNow() {
         handler.removeCallbacks(closeMixer)
         if (mixerOpen) {
-            try { wm.removeView(mixer) } catch (e: Exception) {}
+            val b = mixer
             mixer = null
             mixerSliders.clear()
             mixerOpen = false
+            if (b != null) {
+                b.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(160).withEndAction {
+                    try { wm.removeView(b) } catch (e: Exception) {}
+                }.start()
+            }
             handler.postDelayed(hide, cfg.sec * 1000L)
         }
     }

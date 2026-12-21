@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -32,7 +33,14 @@ class MainActivity : Activity() {
     private var dlId = -1L
     private val dp get() = resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
+    private val purple = Color.rgb(124, 77, 255)
     private val repoApi = "https://api.github.com/repos/txtopiclo4k-beep/Iosvolumebar-releases/releases/latest"
+
+    private fun round2(fill: Int, stroke: Int? = null) = GradientDrawable().apply {
+        cornerRadius = 2f
+        setColor(fill)
+        if (stroke != null) setStroke(1, stroke)
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
@@ -46,7 +54,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun txt(t: String, size: Float = 15f, bold: Boolean = false, color: Int = Color.rgb(28, 28, 30)) = TextView(this).apply {
+    private fun txt(t: String, size: Float = 15f, bold: Boolean = false, color: Int = Color.WHITE) = TextView(this).apply {
         text = t; textSize = size; setTextColor(color)
         if (bold) setTypeface(typeface, Typeface.BOLD)
         setPadding(0, px(6), 0, px(4))
@@ -54,16 +62,32 @@ class MainActivity : Activity() {
 
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(px(16), px(12), px(16), px(12))
-        background = GradientDrawable().apply { cornerRadius = 18 * dp; setColor(Color.WHITE) }
+        setPadding(px(14), px(10), px(14), px(10))
+        background = round2(Color.BLACK, Color.rgb(48, 48, 54))
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .apply { bottomMargin = px(12) }
     }
 
-    private fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }
+    private fun btn(t: String, f: () -> Unit) = Button(this).apply {
+        text = t; isAllCaps = false; setTextColor(Color.WHITE)
+        background = round2(purple)
+        setOnClickListener { f() }
+    }
+
+    private fun tint(sb: SeekBar) {
+        val cs = ColorStateList.valueOf(purple)
+        sb.progressTintList = cs
+        sb.thumbTintList = cs
+        sb.progressBackgroundTintList = ColorStateList.valueOf(Color.rgb(60, 60, 66))
+    }
 
     private fun group(key: String, base: Int, items: List<String>, def: Int) = RadioGroup(this).apply {
-        items.forEachIndexed { i, s -> addView(RadioButton(context).apply { id = base + i; text = s }) }
+        items.forEachIndexed { i, s ->
+            addView(RadioButton(context).apply {
+                id = base + i; text = s; setTextColor(Color.WHITE)
+                buttonTintList = ColorStateList.valueOf(purple)
+            })
+        }
         check(base + Cfg.get(context, key, def))
         setOnCheckedChangeListener { _, id -> Cfg.put(context, key, id - base); refreshPreview() }
     }
@@ -75,6 +99,7 @@ class MainActivity : Activity() {
         val sb = SeekBar(this).apply {
             this.max = max - min
             progress = v - min
+            tint(this)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                     tv.text = "$title: ${p + min}$unit"
@@ -93,14 +118,17 @@ class MainActivity : Activity() {
 
     private fun showTab(i: Int) {
         pages.forEachIndexed { k, p -> p.visibility = if (k == i) View.VISIBLE else View.GONE }
-        tabs.forEachIndexed { k, b -> b.alpha = if (k == i) 1f else 0.5f }
+        tabs.forEachIndexed { k, b -> b.background = round2(if (k == i) purple else Color.rgb(34, 34, 38)) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(14), px(14), px(14), px(14))
+            setBackgroundColor(Color.BLACK)
         }
         val head = card()
         head.addView(txt("iOS Volume", 26f, true))
@@ -112,9 +140,11 @@ class MainActivity : Activity() {
         val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val names = listOf("Панель", "Стиль", "Звук", "Обновление")
         tabs = names.mapIndexed { i, n ->
-            Button(this).apply { text = n; isAllCaps = false; textSize = 12f; setOnClickListener { showTab(i) } }
+            Button(this).apply { text = n; isAllCaps = false; textSize = 12f; setTextColor(Color.WHITE); setOnClickListener { showTab(i) } }
         }
-        tabs.forEach { tabRow.addView(it, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)) }
+        tabs.forEach {
+            tabRow.addView(it, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(px(2), 0, px(2), px(8)) })
+        }
         root.addView(tabRow)
 
         val prev = card()
@@ -124,6 +154,7 @@ class MainActivity : Activity() {
         prev.addView(txt("Уровень громкости в примере", 13f))
         prev.addView(SeekBar(this).apply {
             max = 100; progress = previewLevel
+            tint(this)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { previewLevel = p; refreshPreview() }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
@@ -149,6 +180,8 @@ class MainActivity : Activity() {
         c1.addView(seek("sec", "Время показа", 1, 8, 3, " с"))
         c1.addView(CheckBox(this).apply {
             text = "Живой блюр (экспериментально): Android захватывает в скриншот саму панель, поэтому она может светлеть"
+            setTextColor(Color.WHITE)
+            buttonTintList = ColorStateList.valueOf(purple)
             isChecked = Cfg.get(context, "live", 0) == 1
             setOnCheckedChangeListener { _, b -> Cfg.put(context, "live", if (b) 1 else 0) }
         })
@@ -158,7 +191,7 @@ class MainActivity : Activity() {
         val c2 = card()
         c2.addView(txt("Меню громкости", 16f, true))
         c2.addView(txt("Удерживайте панель громкости пальцем — откроется меню из вертикальных стеклянных ползунков. Под каждым — иконка и подпись: медиа, звонок, уведомления, будильник, разговор, система. Закрыть можно касанием вне меню.", 14f))
-        c2.addView(seek("msc", "Размер меню", 70, 160, 100, "%"))
+        c2.addView(seek("msc", "Размер меню", 70, 200, 100, "%"))
         c2.addView(txt("Для звонка и уведомлений Android может требовать доступ к режиму «Не беспокоить».", 13f))
         c2.addView(btn("Открыть доступ «Не беспокоить»") { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) })
         c2.addView(txt("Громкость отдельных приложений Android без системных прав менять не даёт, поэтому здесь её нет.", 13f))
@@ -179,7 +212,7 @@ class MainActivity : Activity() {
         pages = listOf(p0, p1, p2, p3)
         pages.forEach { root.addView(it) }
         showTab(0)
-        setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(242, 242, 247)); addView(root) })
+        setContentView(ScrollView(this).apply { setBackgroundColor(Color.BLACK); addView(root) })
         box.post { refreshPreview() }
 
         val f = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
@@ -292,6 +325,6 @@ class MainActivity : Activity() {
         val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
             ?.contains(packageName) == true
         status.text = if (enabled) "Служба включена ✅" else "Служба выключена ❌"
-        status.setTextColor(if (enabled) Color.rgb(0, 140, 60) else Color.rgb(200, 30, 30))
+        status.setTextColor(if (enabled) Color.rgb(76, 175, 80) else Color.rgb(255, 82, 82))
     }
 }
