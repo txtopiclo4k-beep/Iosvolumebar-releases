@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.*
 import java.io.File
 import java.net.HttpURLConnection
@@ -26,7 +27,7 @@ class MainActivity : Activity() {
     private lateinit var result: TextView
     private lateinit var dlBtn: Button
     private lateinit var pages: List<LinearLayout>
-    private lateinit var tabs: List<Button>
+    private lateinit var tabs: List<VIcon>
     private var previewLevel = 60
     private var apkUrl: String? = null
     private var dlId = -1L
@@ -117,7 +118,7 @@ class MainActivity : Activity() {
 
     private fun showTab(i: Int) {
         pages.forEachIndexed { k, p -> p.visibility = if (k == i) View.VISIBLE else View.GONE }
-        tabs.forEachIndexed { k, b -> b.background = round(if (k == i) purple else Color.rgb(34, 34, 38), 14) }
+        tabs.forEachIndexed { k, b -> b.color = if (k == i) purple else Color.rgb(140, 140, 150) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -126,7 +127,7 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.BLACK
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(14), px(14), px(14), px(14))
+            setPadding(px(14), px(14), px(14), px(120))
             setBackgroundColor(Color.BLACK)
         }
         val head = card()
@@ -135,16 +136,6 @@ class MainActivity : Activity() {
         head.addView(status)
         head.addView(btn("Включить службу в спец. возможностях") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         root.addView(head)
-
-        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val names = listOf("Панель", "Стиль", "Звук", "Обновление")
-        tabs = names.mapIndexed { i, n ->
-            Button(this).apply { text = n; isAllCaps = false; textSize = 12f; setTextColor(Color.WHITE); setOnClickListener { showTab(i) } }
-        }
-        tabs.forEach {
-            tabRow.addView(it, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(px(2), 0, px(2), px(8)) })
-        }
-        root.addView(tabRow)
 
         val prev = card()
         prev.addView(txt("Живой пример", 16f, true))
@@ -177,13 +168,10 @@ class MainActivity : Activity() {
         c1.addView(group("style", 100, listOf("Liquid Glass", "Обычный блюр", "Без блюра"), 0))
         c1.addView(seek("blur", "Сила блюра", 1, 25, 10, ""))
         c1.addView(seek("sec", "Время показа", 1, 8, 3, " с"))
-        c1.addView(CheckBox(this).apply {
-            text = "Живой блюр: фон панели обновляется пока она на экране (максимум, разрешённый Android, около 3 кадров в секунду)"
-            setTextColor(Color.WHITE)
-            buttonTintList = ColorStateList.valueOf(purple)
-            isChecked = Cfg.get(context, "live", 1) == 1
-            setOnCheckedChangeListener { _, b -> Cfg.put(context, "live", if (b) 1 else 0) }
-        })
+        val sysOk = Build.VERSION.SDK_INT >= 31 && try { (getSystemService(WINDOW_SERVICE) as WindowManager).isCrossWindowBlurEnabled } catch (e: Exception) { false }
+        c1.addView(txt(
+            if (sysOk) "Системный блюр доступен: фон размывается в реальном времени на полной частоте экрана."
+            else "Системный блюр сейчас недоступен (возможно, включён экономитель энергии). Используются скриншоты — около 3 кадров в секунду.", 13f))
         p1.addView(c1)
 
         val p2 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -210,8 +198,28 @@ class MainActivity : Activity() {
 
         pages = listOf(p0, p1, p2, p3)
         pages.forEach { root.addView(it) }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(px(10), px(8), px(10), px(8))
+            background = round(Color.rgb(24, 24, 28), 30, Color.rgb(60, 60, 68))
+            elevation = px(12).toFloat()
+        }
+        tabs = listOf(6, 7, 8, 9).mapIndexed { i, k ->
+            VIcon(this, k).also { v ->
+                v.setOnClickListener { showTab(i) }
+                bar.addView(v, LinearLayout.LayoutParams(px(46), px(46)).apply { setMargins(px(8), 0, px(8), 0) })
+            }
+        }
         showTab(0)
-        setContentView(ScrollView(this).apply { setBackgroundColor(Color.BLACK); addView(root) })
+
+        val sv = ScrollView(this).apply { setBackgroundColor(Color.BLACK); addView(root) }
+        val frame = FrameLayout(this)
+        frame.addView(sv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        frame.addView(bar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = px(30) })
+        setContentView(frame)
         box.post { refreshPreview() }
 
         val f = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)

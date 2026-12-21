@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.Choreographer
 import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
@@ -51,6 +52,12 @@ class VolumeService : AccessibilityService() {
     private var dirty = true
     private var retries = 0
     private var windowOk = Build.VERSION.SDK_INT >= 34
+    private var sysNow = false
+    private var useSys = false
+    private var blurPair: Pair<View, WindowManager.LayoutParams>? = null
+    private var mixerBlur: Pair<View, WindowManager.LayoutParams>? = null
+    private var tickUntil = 0L
+    private var tickRunning = false
     private var anim: ValueAnimator? = null
     private var heldCode = 0
     private var repeats = 0
@@ -77,6 +84,14 @@ class VolumeService : AccessibilityService() {
             if (moved && repeats < 60) handler.postDelayed(this, 100) else heldCode = 0
         }
     }
+    private val ticker = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!attached || blurPair == null) { tickRunning = false; return }
+            syncBlur()
+            if (SystemClock.uptimeMillis() < tickUntil) Choreographer.getInstance().postFrameCallback(this)
+            else tickRunning = false
+        }
+    }
 
     private fun screenW() = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds.width() else resources.displayMetrics.widthPixels
     private fun screenH() = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds.height() else resources.displayMetrics.heightPixels
@@ -87,10 +102,80 @@ class VolumeService : AccessibilityService() {
         return minOf(base, lim)
     }
     private fun key() = "${cfg.pos}-${cfg.size}-${cfg.plen}-${cfg.off}-${cfg.blur}-${cfg.style}"
+    private fun blurRadiusPx() = (cfg.blur * 2.5f * dens).toInt().coerceIn(1, 400)
+
+    private fun sysAvail(): Boolean {
+        if (Build.VERSION.SDK_INT < 31) return false
+        return try { wm.isCrossWindowBlurEnabled } catch (e: Exception) { false }
+    }
+
+    private fun addBlur(x: Int, y: Int, w: Int, h: Int, radius: Int): Pair<View, WindowManager.LayoutParams>? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        return try {
+            val v = View(this)
+            v.setBackgroundColor(Color.argb(6, 255, 255, 255))
+            val l = WindowManager.LayoutParams(
+                w.coerceAtLeast(1), h.coerceAtLeast(1),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
+                PixelFormat.TRANSLUCENT
+            )
+            l.gravity = Gravity.TOP or Gravity.START
+            l.x = x; l.y = y
+            l.setBlurBehindRadius(radius)
+            wm.addView(v, l)
+            Pair(v, l)
+        } catch (e: Exception) { null }
+    }
+
+    private fun removeBlur() {
+        val pr = blurPair ?: return
+        try { wm.removeView(pr.first) } catch (e: Exception) {}
+        blurPair = null
+    }
+
+    private fun syncBlur() {
+        val pr = blurPair ?: return
+        if (Build.VERSION.SDK_INT < 31) return
+        val w = lp.width - 2 * pad
+        val h = lp.height - 2 * pad
+        if (w <= 0 || h <= 0) return
+        val t = minOf(w, h).toFloat()
+        val r = t / 2f
+        val long = maxOf(w, h).toFloat()
+        val sw = t * 0.9f
+        val sl = (long - r * 1.12f).coerceAtLeast(sw)
+        val bw = if (vertical) sw else sl
+        val bh = if (vertical) sl else sw
+        val cx = lp.x + pad + w / 2f + panel.translationX
+        val cy = lp.y + pad + h / 2f + panel.translationY
+        val l = pr.second
+        l.x = (cx - bw / 2f).toInt()
+        l.y = (cy - bh / 2f).toInt()
+        l.width = bw.toInt().coerceAtLeast(1)
+        l.height = bh.toInt().coerceAtLeast(1)
+        l.setBlurBehindRadius((blurRadiusPx() * panel.alpha.coerceIn(0f, 1f)).toInt())
+        try { wm.updateViewLayout(pr.first, l) } catch (e: Exception) {}
+    }
+
+    private fun tick(ms: Long) {
+        if (blurPair == null) return
+        tickUntil = SystemClock.uptimeMillis() + ms
+        if (!tickRunning) {
+            tickRunning = true
+            Choreographer.getInstance().postFrameCallback(ticker)
+        }
+    }
 
     override fun onServiceConnected() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         am = getSystemService(AUDIO_SERVICE) as AudioManager
+        sysNow = sysAvail()
         panel = GlassPanelView(this)
         panel.setOnLongClickListener { openMixer(); true }
         panel.setOnTouchListener { _, e ->
@@ -155,6 +240,7 @@ class VolumeService : AccessibilityService() {
             panel.backdrop = null
             applyLayout(false)
             wm.updateViewLayout(panel, lp)
+            syncBlur()
         }
         closeMixerNow()
     }
@@ -206,9 +292,11 @@ class VolumeService : AccessibilityService() {
         if (!attached) {
             cfg = Cfg.load(this)
             live = Cfg.get(this, "live", 1) == 1
+            sysNow = sysAvail()
+            useSys = sysNow && cfg.style != 2
             if (lastKey != key()) { lastBackdrop = null; lastKey = key() }
             val fast = cfg.style != 2 && Build.VERSION.SDK_INT >= 34 && windowOk
-            if (cfg.style == 2 || Build.VERSION.SDK_INT < 30) {
+            if (cfg.style == 2 || Build.VERSION.SDK_INT < 30 || useSys) {
                 attach(level, null)
             } else if (fast || (!dirty && lastBackdrop != null)) {
                 attach(level, lastBackdrop)
@@ -226,11 +314,13 @@ class VolumeService : AccessibilityService() {
         panel.setLevel(level)
         if (newPress && !collapsed && SystemClock.uptimeMillis() - attachTime > 300) {
             collapsed = true
+            panel.wobble()
             animateThick(thin)
         }
         setShift(0f)
         panel.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(120).start()
-        if (atLimit) panel.bounce()
+        if (atLimit) panel.bounce() else if (!collapsed) panel.wobble()
+        tick(500)
         handler.postDelayed(hide, cfg.sec * 1000L)
     }
 
@@ -249,6 +339,12 @@ class VolumeService : AccessibilityService() {
         panel.alpha = 0f
         panel.scaleX = 1f; panel.scaleY = 1f
         setShift(1f)
+        removeBlur()
+        if (useSys) {
+            blurPair = addBlur(lp.x + pad, lp.y + pad, lp.width - 2 * pad, lp.height - 2 * pad, 0)
+            if (blurPair == null) useSys = false
+        }
+        panel.sys = useSys
         wm.addView(panel, lp)
         attached = true
         attachTime = SystemClock.uptimeMillis()
@@ -256,7 +352,7 @@ class VolumeService : AccessibilityService() {
             .setInterpolator(OvershootInterpolator(1.4f)).start()
         handler.postDelayed(hide, cfg.sec * 1000L)
         retries = 0
-        startRefresh()
+        if (useSys) { syncBlur(); tick(600) } else startRefresh()
     }
 
     private fun toBitmap(result: ScreenshotResult): Bitmap? {
@@ -341,15 +437,15 @@ class VolumeService : AccessibilityService() {
         }
     }
 
-    private fun liveOn() = live && cfg.style != 2 && Build.VERSION.SDK_INT >= 34 && windowOk
+    private fun liveOn() = live && !useSys && cfg.style != 2 && Build.VERSION.SDK_INT >= 34 && windowOk
 
     private fun startRefresh() {
         handler.removeCallbacks(refreshRun)
-        if (cfg.style != 2 && Build.VERSION.SDK_INT >= 34 && windowOk) handler.postDelayed(refreshRun, 30)
+        if (!useSys && cfg.style != 2 && Build.VERSION.SDK_INT >= 34 && windowOk) handler.postDelayed(refreshRun, 30)
     }
 
     private fun refresh() {
-        if (!(attached || mixerOpen) || refreshing) return
+        if (!(attached || mixerOpen) || refreshing || useSys) return
         refreshing = true
         grab { s ->
             refreshing = false
@@ -374,7 +470,7 @@ class VolumeService : AccessibilityService() {
     }
 
     private fun idleCapture() {
-        if (attached || mixerOpen || pending || idling) return
+        if (attached || mixerOpen || pending || idling || sysNow) return
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         if (!pm.isInteractive) return
         val now = SystemClock.uptimeMillis()
@@ -398,14 +494,14 @@ class VolumeService : AccessibilityService() {
         anim?.cancel()
         val from = (if (vertical) lp.width else lp.height) - 2 * pad
         anim = ValueAnimator.ofInt(from, target).apply {
-            duration = 280
-            interpolator = DecelerateInterpolator(1.5f)
+            duration = 420
+            interpolator = OvershootInterpolator(1.2f)
             addUpdateListener {
-                val v = it.animatedValue as Int
+                val v = (it.animatedValue as Int).coerceAtLeast(2)
                 if (vertical) lp.width = v + 2 * pad else lp.height = v + 2 * pad
                 placeLp()
                 panel.expand = ((v - thin).toFloat() / (thick - thin).coerceAtLeast(1)).coerceIn(0f, 1f)
-                if (attached) wm.updateViewLayout(panel, lp)
+                if (attached) { wm.updateViewLayout(panel, lp); syncBlur() }
             }
             start()
         }
@@ -416,8 +512,9 @@ class VolumeService : AccessibilityService() {
         val px = 16 * dens
         val tx = when (cfg.pos) { 0 -> -px; 2 -> px; else -> 0f }
         val ty = when (cfg.pos) { 1 -> -px; 3 -> px; else -> 0f }
+        tick(360)
         panel.animate().alpha(0f).translationX(tx).translationY(ty).setDuration(220).withEndAction {
-            if (attached && !mixerOpen) { wm.removeView(panel); attached = false }
+            if (attached && !mixerOpen) { wm.removeView(panel); attached = false; removeBlur() }
         }.start()
     }
 
@@ -429,7 +526,7 @@ class VolumeService : AccessibilityService() {
 
     private fun updateMixerBackdrop(s: Shot) {
         val box = mixer ?: return
-        if (cfg.style == 2) return
+        if (cfg.style == 2 || useSys) return
         val c = cropShot(s, mixerRect)
         if (c != null) { box.backdrop = Blur.make(c, cfg.blur); box.invalidate() }
         for ((sl, r) in mixerSliders) {
@@ -450,15 +547,16 @@ class VolumeService : AccessibilityService() {
         val sc = cfg.msc / 100f
         val box = GlassBox(this)
         box.mode = cfg.style
+        box.sys = useSys
         val bp = (14 * d * sc).toInt()
         box.setPadding(bp, bp, bp, (12 * d * sc).toInt())
         val items = listOf(
-            Triple("🎵", "Медиа", AudioManager.STREAM_MUSIC),
-            Triple("🔔", "Звонок", AudioManager.STREAM_RING),
-            Triple("💬", "Уведомл.", AudioManager.STREAM_NOTIFICATION),
-            Triple("⏰", "Будильн.", AudioManager.STREAM_ALARM),
-            Triple("📞", "Разговор", AudioManager.STREAM_VOICE_CALL),
-            Triple("⚙️", "Система", AudioManager.STREAM_SYSTEM)
+            Triple(0, "Медиа", AudioManager.STREAM_MUSIC),
+            Triple(1, "Звонок", AudioManager.STREAM_RING),
+            Triple(2, "Уведомл.", AudioManager.STREAM_NOTIFICATION),
+            Triple(3, "Будильн.", AudioManager.STREAM_ALARM),
+            Triple(4, "Разговор", AudioManager.STREAM_VOICE_CALL),
+            Triple(5, "Система", AudioManager.STREAM_SYSTEM)
         )
         val sw = screenW(); val sh = screenH()
         val maxW = (sw * 0.96f).toInt()
@@ -466,8 +564,9 @@ class VolumeService : AccessibilityService() {
         val colW = minOf((66 * d * sc).toInt(), (maxW - 2 * bp) / 6)
         val sliderW = minOf((46 * d * sc).toInt(), colW - 2 * sp - 2)
         val sliderH = (180 * d * sc).toInt()
+        val iconS = (30 * d * sc).toInt()
         val sliders = ArrayList<Pair<GlassPanelView, LinearLayout>>()
-        for ((icon, name, stream) in items) {
+        for ((kind, name, stream) in items) {
             val col = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
                 clipChildren = false; clipToPadding = false
@@ -478,6 +577,7 @@ class VolumeService : AccessibilityService() {
                 vertical = true
                 expand = 0f
                 pad = sp
+                sys = useSys
                 setLevel(am.getStreamVolume(stream).toFloat() / mx, false)
                 onLevel = { v ->
                     try { am.setStreamVolume(stream, Math.round(v * mx), 0) } catch (e: SecurityException) {}
@@ -486,10 +586,8 @@ class VolumeService : AccessibilityService() {
                 }
             }
             col.addView(s, LinearLayout.LayoutParams(sliderW + 2 * sp, sliderH + 2 * sp))
-            col.addView(TextView(this).apply {
-                text = icon; textSize = 24f * sc; gravity = Gravity.CENTER
-                setPadding(0, (2 * d).toInt(), 0, 0)
-            })
+            val ic = VIcon(this, kind).apply { gradient = true }
+            col.addView(ic, LinearLayout.LayoutParams(iconS, iconS).apply { topMargin = (2 * d).toInt() })
             col.addView(TextView(this).apply {
                 text = name; textSize = 12f * sc; setTextColor(Color.WHITE); gravity = Gravity.CENTER
                 setSingleLine(true)
@@ -519,7 +617,23 @@ class VolumeService : AccessibilityService() {
         }
         mixer = box
         val full = lastS
-        if (full != null) updateMixerBackdrop(full)
+        if (full != null && !useSys) updateMixerBackdrop(full)
+        if (useSys) {
+            val ins = (8 * d).toInt()
+            val mb = addBlur(left + ins, top + ins, wpx - 2 * ins, hpx - 2 * ins, 0)
+            mixerBlur = mb
+            if (mb != null && Build.VERSION.SDK_INT >= 31) {
+                val rad = blurRadiusPx()
+                ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 240
+                    addUpdateListener {
+                        mb.second.setBlurBehindRadius((rad * it.animatedFraction).toInt())
+                        try { wm.updateViewLayout(mb.first, mb.second) } catch (e: Exception) {}
+                    }
+                    start()
+                }
+            }
+        }
         val mlp = WindowManager.LayoutParams(
             wpx, hpx,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -547,26 +661,32 @@ class VolumeService : AccessibilityService() {
         mixerOpen = true
         handler.postDelayed(closeMixer, 7000)
         retries = 0
-        startRefresh()
+        if (!useSys) startRefresh()
     }
 
     private fun closeMixerNow() {
         handler.removeCallbacks(closeMixer)
         if (mixerOpen) {
             val b = mixer
+            val mb = mixerBlur
             mixer = null
+            mixerBlur = null
             mixerSliders.clear()
             mixerOpen = false
             if (b != null) {
                 b.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(160).withEndAction {
                     try { wm.removeView(b) } catch (e: Exception) {}
+                    if (mb != null) { try { wm.removeView(mb.first) } catch (e: Exception) {} }
                 }.start()
+            } else if (mb != null) {
+                try { wm.removeView(mb.first) } catch (e: Exception) {}
             }
             handler.postDelayed(hide, cfg.sec * 1000L)
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (sysNow) return
         dirty = true
         if (attached || mixerOpen || pending) return
         handler.removeCallbacks(idleRun)
@@ -580,6 +700,7 @@ class VolumeService : AccessibilityService() {
         anim?.cancel()
         closeMixerNow()
         if (attached) { wm.removeView(panel); attached = false }
+        removeBlur()
         super.onDestroy()
     }
 }

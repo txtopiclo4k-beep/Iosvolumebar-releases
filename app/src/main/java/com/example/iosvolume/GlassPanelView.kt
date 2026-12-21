@@ -1,5 +1,7 @@
 package com.example.iosvolume
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
@@ -42,6 +44,7 @@ class GlassPanelView(context: Context) : View(context) {
     var edge = 2
     var fullThick = 0
     var pad = 0
+    var sys = false
     var backdrop: Bitmap? = null
     var onLevel: ((Float) -> Unit)? = null
     var expand = 1f
@@ -51,6 +54,7 @@ class GlassPanelView(context: Context) : View(context) {
     private val clip = Path()
     private var level = 0f
     private var anim: ValueAnimator? = null
+    private var wob: ValueAnimator? = null
     private var hi: Shader? = null
     private var rim: Shader? = null
     private var sh: RuntimeShader? = null
@@ -60,14 +64,33 @@ class GlassPanelView(context: Context) : View(context) {
         anim?.cancel()
         if (!animate) { level = target; invalidate(); return }
         anim = ValueAnimator.ofFloat(level, target).apply {
-            duration = 160
-            interpolator = DecelerateInterpolator()
+            duration = 320
+            interpolator = OvershootInterpolator(1.8f)
             addUpdateListener { level = it.animatedValue as Float; invalidate() }
             start()
         }
     }
 
+    fun wobble() {
+        wob?.cancel()
+        wob = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 520
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                val s = (Math.exp(-5.0 * t) * Math.sin(16.0 * t)).toFloat()
+                val a = 1f + 0.07f * s
+                val b = 1f - 0.03f * s
+                if (vertical) { scaleX = a; scaleY = b } else { scaleY = a; scaleX = b }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) { scaleX = 1f; scaleY = 1f }
+            })
+            start()
+        }
+    }
+
     fun bounce() {
+        wob?.cancel()
         ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 380
             addUpdateListener {
@@ -118,6 +141,7 @@ class GlassPanelView(context: Context) : View(context) {
         c.save()
         c.translate(pd, pd)
         val thick = minOf(w, h); val r = thick / 2f
+        val lv = level.coerceIn(-0.03f, 1.03f)
         p.shader = null; p.style = Paint.Style.FILL
         val bmp = backdrop
         if (mode != 2 && bmp != null) {
@@ -157,15 +181,15 @@ class GlassPanelView(context: Context) : View(context) {
             }
         }
         p.color = when (mode) {
-            0 -> Color.argb(if (bmp != null) 30 else 70, 255, 255, 255)
-            1 -> Color.argb(if (bmp != null) 60 else 110, 255, 255, 255)
+            0 -> Color.argb(if (bmp != null) 30 else if (sys) 40 else 70, 255, 255, 255)
+            1 -> Color.argb(if (bmp != null) 60 else if (sys) 55 else 110, 255, 255, 255)
             else -> Color.argb(235, 44, 44, 48)
         }
         c.drawRoundRect(0f, 0f, w, h, r, r, p)
         if (mode == 0) { p.shader = hi; c.drawRoundRect(0f, 0f, w, h, r, r, p); p.shader = null }
         c.save(); c.clipPath(clip)
         p.color = if (mode == 2) Color.WHITE else Color.argb(238, 255, 255, 255)
-        if (vertical) c.drawRect(0f, h * (1f - level), w, h, p) else c.drawRect(0f, 0f, w * level, h, p)
+        if (vertical) c.drawRect(0f, h * (1f - lv), w, h, p) else c.drawRect(0f, 0f, w * lv, h, p)
         c.restore()
         p.style = Paint.Style.STROKE
         if (mode == 0) {
@@ -185,7 +209,7 @@ class GlassPanelView(context: Context) : View(context) {
             val s = thick * 0.26f
             drawIcon(c, cx, cy, s, Color.argb((a * 255).toInt(), 255, 255, 255))
             c.save()
-            if (vertical) c.clipRect(0f, h * (1f - level), w, h) else c.clipRect(0f, 0f, w * level, h)
+            if (vertical) c.clipRect(0f, h * (1f - lv), w, h) else c.clipRect(0f, 0f, w * lv, h)
             drawIcon(c, cx, cy, s, Color.argb((a * 255).toInt(), 70, 70, 75))
             c.restore()
         }
@@ -224,6 +248,7 @@ class GlassBox(context: Context) : LinearLayout(context) {
     private val d = resources.displayMetrics.density
     var backdrop: Bitmap? = null
     var mode = 0
+    var sys = false
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clip = Path()
 
@@ -247,9 +272,11 @@ class GlassBox(context: Context) : LinearLayout(context) {
             p.colorFilter = null
         }
         p.style = Paint.Style.FILL
-        p.color = when (mode) {
-            2 -> Color.argb(240, 36, 36, 40)
-            else -> if (bmp != null) Color.argb(if (mode == 0) 55 else 80, 20, 20, 28) else Color.argb(200, 40, 40, 46)
+        p.color = when {
+            mode == 2 -> Color.argb(240, 36, 36, 40)
+            bmp != null -> Color.argb(if (mode == 0) 55 else 80, 20, 20, 28)
+            sys -> Color.argb(if (mode == 0) 60 else 90, 24, 24, 30)
+            else -> Color.argb(200, 40, 40, 46)
         }
         c.drawRect(0f, 0f, w, h, p)
         if (mode == 0) {
