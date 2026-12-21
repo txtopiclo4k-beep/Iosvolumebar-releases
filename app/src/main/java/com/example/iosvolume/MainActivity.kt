@@ -16,7 +16,6 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.*
-import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -34,10 +33,10 @@ class MainActivity : Activity() {
     private val dp get() = resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
     private val purple = Color.rgb(124, 77, 255)
-    private val repoApi = "https://api.github.com/repos/txtopiclo4k-beep/Iosvolumebar-releases/releases/latest"
+    private val relBase = "https://github.com/txtopiclo4k-beep/Iosvolumebar-releases/releases"
 
-    private fun round2(fill: Int, stroke: Int? = null) = GradientDrawable().apply {
-        cornerRadius = 2f
+    private fun round(fill: Int, radiusDp: Int, stroke: Int? = null) = GradientDrawable().apply {
+        cornerRadius = radiusDp * dp
         setColor(fill)
         if (stroke != null) setStroke(1, stroke)
     }
@@ -63,14 +62,14 @@ class MainActivity : Activity() {
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(px(14), px(10), px(14), px(10))
-        background = round2(Color.BLACK, Color.rgb(48, 48, 54))
+        background = round(Color.BLACK, 12, Color.rgb(48, 48, 54))
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .apply { bottomMargin = px(12) }
     }
 
     private fun btn(t: String, f: () -> Unit) = Button(this).apply {
         text = t; isAllCaps = false; setTextColor(Color.WHITE)
-        background = round2(purple)
+        background = round(purple, 14)
         setOnClickListener { f() }
     }
 
@@ -118,7 +117,7 @@ class MainActivity : Activity() {
 
     private fun showTab(i: Int) {
         pages.forEachIndexed { k, p -> p.visibility = if (k == i) View.VISIBLE else View.GONE }
-        tabs.forEachIndexed { k, b -> b.background = round2(if (k == i) purple else Color.rgb(34, 34, 38)) }
+        tabs.forEachIndexed { k, b -> b.background = round(if (k == i) purple else Color.rgb(34, 34, 38), 14) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -179,10 +178,10 @@ class MainActivity : Activity() {
         c1.addView(seek("blur", "Сила блюра", 1, 25, 10, ""))
         c1.addView(seek("sec", "Время показа", 1, 8, 3, " с"))
         c1.addView(CheckBox(this).apply {
-            text = "Живой блюр (экспериментально): Android захватывает в скриншот саму панель, поэтому она может светлеть"
+            text = "Живой блюр: фон панели обновляется пока она на экране (максимум, разрешённый Android, около 3 кадров в секунду)"
             setTextColor(Color.WHITE)
             buttonTintList = ColorStateList.valueOf(purple)
-            isChecked = Cfg.get(context, "live", 0) == 1
+            isChecked = Cfg.get(context, "live", 1) == 1
             setOnCheckedChangeListener { _, b -> Cfg.put(context, "live", if (b) 1 else 0) }
         })
         p1.addView(c1)
@@ -229,32 +228,31 @@ class MainActivity : Activity() {
         dlBtn.visibility = View.GONE
         Thread {
             try {
-                val c = URL(repoApi).openConnection() as HttpURLConnection
-                c.connectTimeout = 8000; c.readTimeout = 8000
-                c.setRequestProperty("Accept", "application/vnd.github+json")
-                if (c.responseCode == 404) {
-                    runOnUiThread { result.text = "Нет доступных обновлений" }
-                    return@Thread
-                }
-                val j = JSONObject(c.inputStream.bufferedReader().readText())
-                val tag = j.getString("tag_name")
-                val n = tag.trim('v', 'V').toIntOrNull() ?: 0
-                val assets = j.getJSONArray("assets")
-                var url: String? = null
-                for (i in 0 until assets.length()) {
-                    val a = assets.getJSONObject(i)
-                    if (a.getString("name").endsWith(".apk")) url = a.getString("browser_download_url")
-                }
+                val c = URL("$relBase/latest").openConnection() as HttpURLConnection
+                c.instanceFollowRedirects = false
+                c.connectTimeout = 10000; c.readTimeout = 10000
+                c.setRequestProperty("User-Agent", "iOSVolume")
+                val code = c.responseCode
+                val loc = c.getHeaderField("Location")
+                c.disconnect()
                 val cur = currentCode()
-                runOnUiThread {
-                    if (n > cur && url != null) {
-                        apkUrl = url
-                        result.text = "Доступна новая версия $n (у вас $cur)"
-                        dlBtn.visibility = View.VISIBLE
-                    } else result.text = "Нет доступных обновлений"
+                if (code in 300..399 && loc != null && loc.contains("/tag/")) {
+                    val tag = loc.substringAfterLast("/tag/").substringBefore("?")
+                    val n = tag.trim('v', 'V').toIntOrNull() ?: 0
+                    runOnUiThread {
+                        if (n > cur) {
+                            apkUrl = "$relBase/download/$tag/iosvolume.apk"
+                            result.text = "Доступна новая версия $n (у вас $cur)"
+                            dlBtn.visibility = View.VISIBLE
+                        } else result.text = "Нет доступных обновлений"
+                    }
+                } else if (code == 404 || code in 300..399) {
+                    runOnUiThread { result.text = "Нет доступных обновлений" }
+                } else {
+                    runOnUiThread { result.text = "Сервер ответил кодом $code" }
                 }
             } catch (e: Exception) {
-                runOnUiThread { result.text = "Не удалось проверить: нет сети или сервис недоступен" }
+                runOnUiThread { result.text = "Ошибка проверки: ${e.javaClass.simpleName}: ${e.message}" }
             }
         }.start()
     }

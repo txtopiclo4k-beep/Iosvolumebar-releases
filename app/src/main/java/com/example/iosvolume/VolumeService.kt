@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Display
 import android.view.Gravity
@@ -20,10 +21,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+
+class Shot(val bmp: Bitmap, val ox: Int, val oy: Int, val clean: Boolean)
 
 class VolumeService : AccessibilityService() {
     private lateinit var wm: WindowManager
@@ -32,7 +36,7 @@ class VolumeService : AccessibilityService() {
     private lateinit var lp: WindowManager.LayoutParams
     private val handler = Handler(Looper.getMainLooper())
     private var cfg = Cfg.S(0, 2, 100, 10, 2, 50, 100, 100)
-    private var live = false
+    private var live = true
     private var attached = false
     private var collapsed = false
     private var pending = false
@@ -40,8 +44,13 @@ class VolumeService : AccessibilityService() {
     private var attachTime = 0L
     private var lastShot = 0L
     private var lastBackdrop: Bitmap? = null
-    private var lastFull: Bitmap? = null
+    private var lastKey = ""
+    private var lastS: Shot? = null
     private var refreshing = false
+    private var idling = false
+    private var dirty = true
+    private var retries = 0
+    private var windowOk = Build.VERSION.SDK_INT >= 34
     private var anim: ValueAnimator? = null
     private var heldCode = 0
     private var repeats = 0
@@ -59,6 +68,7 @@ class VolumeService : AccessibilityService() {
     private val hide = Runnable { fadeOut() }
     private val closeMixer = Runnable { closeMixerNow() }
     private val refreshRun = Runnable { refresh() }
+    private val idleRun = Runnable { idleCapture() }
     private val repeatRun = object : Runnable {
         override fun run() {
             if (heldCode == 0) return
@@ -76,6 +86,7 @@ class VolumeService : AccessibilityService() {
         val lim = ((if (vertical) sh else sw) * 0.9f).toInt()
         return minOf(base, lim)
     }
+    private fun key() = "${cfg.pos}-${cfg.size}-${cfg.plen}-${cfg.off}-${cfg.blur}-${cfg.style}"
 
     override fun onServiceConnected() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -137,7 +148,9 @@ class VolumeService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        lastFull = null
+        lastS = null
+        lastBackdrop = null
+        dirty = true
         if (attached) {
             panel.backdrop = null
             applyLayout(false)
@@ -192,15 +205,21 @@ class VolumeService : AccessibilityService() {
         if (pending) { pendingLevel = level; return }
         if (!attached) {
             cfg = Cfg.load(this)
-            live = Cfg.get(this, "live", 0) == 1
-            if (cfg.style != 2 && Build.VERSION.SDK_INT >= 30) {
+            live = Cfg.get(this, "live", 1) == 1
+            if (lastKey != key()) { lastBackdrop = null; lastKey = key() }
+            val fast = cfg.style != 2 && Build.VERSION.SDK_INT >= 34 && windowOk
+            if (cfg.style == 2 || Build.VERSION.SDK_INT < 30) {
+                attach(level, null)
+            } else if (fast || (!dirty && lastBackdrop != null)) {
+                attach(level, lastBackdrop)
+            } else {
                 pending = true
                 pendingLevel = level
                 shot { bmp ->
                     pending = false
                     attach(pendingLevel, bmp)
                 }
-            } else attach(level, null)
+            }
             return
         }
         panel.animate().cancel()
@@ -236,74 +255,142 @@ class VolumeService : AccessibilityService() {
         panel.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(260)
             .setInterpolator(OvershootInterpolator(1.4f)).start()
         handler.postDelayed(hide, cfg.sec * 1000L)
+        retries = 0
         startRefresh()
     }
 
-    private fun grab(cb: (Bitmap?) -> Unit) {
+    private fun toBitmap(result: ScreenshotResult): Bitmap? {
+        return try {
+            val hb = result.hardwareBuffer
+            val b = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+            hb.close()
+            b
+        } catch (e: Exception) { null }
+    }
+
+    private fun grabFull(cb: (Shot?) -> Unit) {
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                 override fun onSuccess(result: ScreenshotResult) {
-                    var full: Bitmap? = null
-                    try {
-                        val hb = result.hardwareBuffer
-                        full = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
-                        hb.close()
-                    } catch (e: Exception) { full = null }
-                    cb(full)
+                    val b = toBitmap(result)
+                    cb(if (b != null) Shot(b, 0, 0, false) else null)
                 }
                 override fun onFailure(errorCode: Int) { cb(null) }
             })
         } catch (e: Exception) { cb(null) }
     }
 
-    private fun backdropFrom(full: Bitmap): Bitmap? {
-        val len = length(full.width, full.height)
-        val r = Cfg.rect(cfg.pos, full.width, full.height, thick, len, margin(), cfg.off)
-        val crop = Cfg.crop(full, r) ?: return null
+    private fun pickWindow(): AccessibilityWindowInfo? {
+        return try {
+            val sw = screenW(); val sh = screenH()
+            val r = Cfg.rect(cfg.pos, sw, sh, thick, length(sw, sh), margin(), cfg.off)
+            val cx = r.centerX(); val cy = r.centerY()
+            val b = Rect()
+            windows.filter { w ->
+                w.getBoundsInScreen(b)
+                w.type == AccessibilityWindowInfo.TYPE_APPLICATION && b.contains(cx, cy)
+            }.maxByOrNull { it.layer }
+        } catch (e: Exception) { null }
+    }
+
+    private fun grab(cb: (Shot?) -> Unit) {
+        if (Build.VERSION.SDK_INT >= 34 && windowOk) {
+            val w = pickWindow()
+            if (w != null) {
+                val b = Rect()
+                w.getBoundsInScreen(b)
+                try {
+                    takeScreenshotOfWindow(w.id, mainExecutor, object : TakeScreenshotCallback {
+                        override fun onSuccess(result: ScreenshotResult) {
+                            val bmp = toBitmap(result)
+                            cb(if (bmp != null) Shot(bmp, b.left, b.top, true) else null)
+                        }
+                        override fun onFailure(errorCode: Int) {
+                            if (errorCode != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) windowOk = false
+                            cb(null)
+                        }
+                    })
+                    return
+                } catch (e: Exception) { windowOk = false }
+            }
+        }
+        if (attached || mixerOpen) { cb(null); return }
+        grabFull(cb)
+    }
+
+    private fun backdropFrom(s: Shot): Bitmap? {
+        val sw = screenW(); val sh = screenH()
+        val r = Cfg.rect(cfg.pos, sw, sh, thick, length(sw, sh), margin(), cfg.off)
+        r.offset(-s.ox, -s.oy)
+        val crop = Cfg.crop(s.bmp, r) ?: return null
         return Blur.make(crop, cfg.blur)
     }
 
     private fun shot(cb: (Bitmap?) -> Unit) {
-        val now = SystemClock.uptimeMillis()
-        if (now - lastShot < 350) { cb(lastBackdrop); return }
         var done = false
         val fin = { b: Bitmap? -> if (!done) { done = true; cb(b) } }
-        handler.postDelayed({ fin(null) }, 500)
-        grab { full ->
-            if (full != null) {
-                lastFull = full
-                lastBackdrop = try { backdropFrom(full) } catch (e: Exception) { null }
+        handler.postDelayed({ fin(lastBackdrop) }, 220)
+        grab { s ->
+            if (s != null) {
+                lastS = s
+                lastBackdrop = try { backdropFrom(s) } catch (e: Exception) { null }
                 lastShot = SystemClock.uptimeMillis()
+                dirty = false
             }
             fin(lastBackdrop)
         }
     }
 
-    private fun liveOn() = live && cfg.style != 2 && Build.VERSION.SDK_INT >= 30
+    private fun liveOn() = live && cfg.style != 2 && Build.VERSION.SDK_INT >= 34 && windowOk
 
     private fun startRefresh() {
         handler.removeCallbacks(refreshRun)
-        if (liveOn()) handler.postDelayed(refreshRun, 350)
+        if (cfg.style != 2 && Build.VERSION.SDK_INT >= 34 && windowOk) handler.postDelayed(refreshRun, 30)
     }
 
     private fun refresh() {
-        if (!(attached || mixerOpen) || !liveOn() || refreshing) return
+        if (!(attached || mixerOpen) || refreshing) return
         refreshing = true
-        grab { full ->
+        grab { s ->
             refreshing = false
-            if (full != null) {
-                lastFull = full
+            if (s != null && s.clean) {
+                lastS = s
                 lastShot = SystemClock.uptimeMillis()
+                dirty = false
                 try {
-                    if (attached && !pending) {
-                        val b = backdropFrom(full)
-                        if (b != null) { panel.backdrop = b; panel.invalidate() }
+                    if (attached) {
+                        val b = backdropFrom(s)
+                        if (b != null) { panel.backdrop = b; lastBackdrop = b; panel.invalidate() }
                     }
-                    if (mixerOpen) updateMixerBackdrop(full)
+                    if (mixerOpen) updateMixerBackdrop(s)
                 } catch (e: Exception) {}
             }
             handler.removeCallbacks(refreshRun)
-            if (attached || mixerOpen) handler.postDelayed(refreshRun, 350)
+            if (attached || mixerOpen) {
+                if (s == null && retries < 4) { retries++; handler.postDelayed(refreshRun, 360) }
+                else if (liveOn() && s != null) handler.postDelayed(refreshRun, 340)
+            }
+        }
+    }
+
+    private fun idleCapture() {
+        if (attached || mixerOpen || pending || idling) return
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        if (!pm.isInteractive) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastShot < 700) { handler.removeCallbacks(idleRun); handler.postDelayed(idleRun, 700 - (now - lastShot)); return }
+        cfg = Cfg.load(this)
+        if (cfg.style == 2 || Build.VERSION.SDK_INT < 30) return
+        idling = true
+        grab { s ->
+            idling = false
+            if (s != null && !attached && !mixerOpen) {
+                lastS = s
+                lastBackdrop = try { backdropFrom(s) } catch (e: Exception) { null }
+                lastKey = key()
+                lastShot = SystemClock.uptimeMillis()
+                dirty = false
+            }
         }
     }
 
@@ -334,18 +421,24 @@ class VolumeService : AccessibilityService() {
         }.start()
     }
 
-    private fun updateMixerBackdrop(full: Bitmap) {
+    private fun cropShot(s: Shot, r: Rect): Bitmap? {
+        val rr = Rect(r)
+        rr.offset(-s.ox, -s.oy)
+        return Cfg.crop(s.bmp, rr)
+    }
+
+    private fun updateMixerBackdrop(s: Shot) {
         val box = mixer ?: return
         if (cfg.style == 2) return
-        val c = Cfg.crop(full, mixerRect)
+        val c = cropShot(s, mixerRect)
         if (c != null) { box.backdrop = Blur.make(c, cfg.blur); box.invalidate() }
-        for ((s, r) in mixerSliders) {
-            val sc = Cfg.crop(full, r)
+        for ((sl, r) in mixerSliders) {
+            val sc = cropShot(s, r)
             if (sc != null) {
-                s.fullThick = r.width()
-                s.edge = 0
-                s.backdrop = Blur.make(sc, cfg.blur)
-                s.invalidate()
+                sl.fullThick = r.width()
+                sl.edge = 0
+                sl.backdrop = Blur.make(sc, cfg.blur)
+                sl.invalidate()
             }
         }
     }
@@ -425,7 +518,7 @@ class VolumeService : AccessibilityService() {
             mixerSliders.add(Pair(s, Rect(l, t, l + s.width - 2 * sp, t + s.height - 2 * sp)))
         }
         mixer = box
-        val full = lastFull
+        val full = lastS
         if (full != null) updateMixerBackdrop(full)
         val mlp = WindowManager.LayoutParams(
             wpx, hpx,
@@ -453,6 +546,7 @@ class VolumeService : AccessibilityService() {
         }
         mixerOpen = true
         handler.postDelayed(closeMixer, 7000)
+        retries = 0
         startRefresh()
     }
 
@@ -472,7 +566,13 @@ class VolumeService : AccessibilityService() {
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        dirty = true
+        if (attached || mixerOpen || pending) return
+        handler.removeCallbacks(idleRun)
+        handler.postDelayed(idleRun, 350)
+    }
+
     override fun onInterrupt() {}
 
     override fun onDestroy() {
