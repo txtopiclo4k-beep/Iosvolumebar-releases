@@ -3,6 +3,8 @@ package com.example.iosvolume
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -39,6 +41,7 @@ class MainActivity : Activity() {
     private var previewLevel = 60
     private var apkUrl: String? = null
     private var grantTried = false
+    private var lastDiag = ""
     private val installAction = "com.example.iosvolume.INSTALL_RESULT"
     private val dp get() = resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
@@ -195,6 +198,32 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun report(): String {
+        val sb = StringBuilder()
+        sb.append("iOS Volume, код версии ").append(currentCode()).append('\n')
+        sb.append("Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append("), ")
+            .append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n')
+        sb.append("Модуль LSPosed включён: ").append(moduleActive()).append('\n')
+        sb.append("Модуль работает в SystemUI: ").append(sysUiAlive()).append('\n')
+        sb.append("WRITE_SECURE_SETTINGS: ").append(hasSecure()).append('\n')
+        sb.append("Стиль=").append(Cfg.get(this, "style", 0)).append(", блюр=").append(Cfg.get(this, "blur", 10)).append('\n')
+        sb.append('\n').append(lastDiag)
+        return sb.toString()
+    }
+
+    private fun copyReport() {
+        rebuildStatus()
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("iOS Volume log", report()))
+        Toast.makeText(this, "Лог скопирован — вставьте его в чат", Toast.LENGTH_LONG).show()
+    }
+
+    private fun shareReport() {
+        rebuildStatus()
+        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report())
+        startActivity(Intent.createChooser(i, "Отправить лог"))
+    }
+
     private fun row(ok: Boolean, label: String): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -214,8 +243,9 @@ class MainActivity : Activity() {
         plaque.addView(row(cap, "Блюр рисуется в SystemUI (захват экрана)"))
         plaque.addView(row(hasSecure(), "Настройки передаются в SystemUI (нужен root)"))
         if (!m) plaque.addView(txt("В LSPosed включите модуль «iOS Volume» и отметьте в области действия «Система» (com.android.systemui) и это приложение, потом перезапустите SystemUI.", 12f))
-        else if (!s) plaque.addView(txt("Перезапустите SystemUI (кнопка в «Диагностике»). Если не помогает — пришлите текст диагностики.", 12f))
-        diagView.text = d ?: "Диагностики пока нет: SystemUI ещё не отвечал. Версия сборки ${currentCode()}."
+        else if (!s) plaque.addView(txt("Перезапустите SystemUI (кнопка в «Логах»). Если не помогает — нажмите «Скопировать лог» и пришлите.", 12f))
+        lastDiag = d ?: "Диагностики пока нет: SystemUI ещё не отвечал. Нажмите кнопку громкости после перезапуска SystemUI."
+        diagView.text = lastDiag
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -231,11 +261,13 @@ class MainActivity : Activity() {
         head.addView(txt("iOS Volume", 26f, true))
         plaque = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         head.addView(plaque)
+        head.addView(btn("Скопировать лог") { copyReport() })
+        head.addView(btn("Поделиться логом") { shareReport() })
         diagBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         diagBox.addView(btn("Перезапустить SystemUI (root)") { restartSysUi() })
         diagView = txt("", 11f, false, Color.rgb(170, 170, 178)).apply { setTextIsSelectable(true) }
         diagBox.addView(diagView)
-        head.addView(btn("Диагностика") { rebuildStatus(); diagBox.visibility = if (diagBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
+        head.addView(btn("Логи и диагностика") { rebuildStatus(); diagBox.visibility = if (diagBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
         head.addView(diagBox)
         root.addView(head)
 
