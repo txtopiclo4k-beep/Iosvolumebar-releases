@@ -1,6 +1,7 @@
 package com.example.iosvolume
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -27,6 +28,7 @@ class MainActivity : Activity() {
     private lateinit var box: FrameLayout
     private lateinit var result: TextView
     private lateinit var dlBtn: Button
+    private lateinit var rootInfo: TextView
     private lateinit var pages: List<LinearLayout>
     private lateinit var tabs: List<VIcon>
     private var previewLevel = 60
@@ -123,6 +125,42 @@ class MainActivity : Activity() {
         tabs.forEachIndexed { k, b -> b.color = if (k == i) purple else Color.rgb(140, 140, 150) }
     }
 
+    private fun moduleActive(): Boolean {
+        return try {
+            ModuleState::class.java.getMethod("active").invoke(null) as? Boolean ?: false
+        } catch (e: Throwable) { false }
+    }
+
+    private fun blurEnabledNow(): Boolean {
+        return Build.VERSION.SDK_INT >= 31 && try {
+            (getSystemService(WINDOW_SERVICE) as WindowManager).isCrossWindowBlurEnabled
+        } catch (e: Exception) { false }
+    }
+
+    private fun confirmRoot() {
+        AlertDialog.Builder(this)
+            .setTitle("Перезапуск графики")
+            .setMessage("Нужен root. Будет включена поддержка блюра в композиторе и перезапущен SurfaceFlinger: экран моргнёт, интерфейс на несколько секунд перезагрузится. Настройка слетит после перезагрузки телефона. Продолжить?")
+            .setPositiveButton("Да") { _, _ -> runRoot() }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun runRoot() {
+        rootInfo.text = "Выполняю…"
+        Thread {
+            val msg = try {
+                val cmd = "resetprop ro.surface_flinger.supports_background_blur 1; resetprop ro.sf.blurs_are_expensive 0; resetprop persist.sys.sf.disable_blurs 0; setprop ctl.restart surfaceflinger"
+                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+                val code = p.waitFor()
+                "Команда выполнена, код $code"
+            } catch (e: Exception) {
+                "root недоступен: ${e.javaClass.simpleName}: ${e.message}"
+            }
+            runOnUiThread { rootInfo.text = msg }
+        }.start()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.BLACK
@@ -170,12 +208,13 @@ class MainActivity : Activity() {
         c1.addView(group("style", 100, listOf("Liquid Glass", "Обычный блюр", "Без блюра"), 0))
         c1.addView(seek("blur", "Сила блюра", 1, 25, 10, ""))
         c1.addView(seek("sec", "Время показа", 1, 8, 3, " с"))
-        val sysOk = Build.VERSION.SDK_INT >= 31 && try { (getSystemService(WINDOW_SERVICE) as WindowManager).isCrossWindowBlurEnabled } catch (e: Exception) { false }
-        val mod = ModuleState.active()
-        c1.addView(txt(if (mod) "LSPosed-модуль: активен ✅" else "LSPosed-модуль: не активен (включите его в LSPosed для этого приложения)", 13f))
+        c1.addView(txt(if (moduleActive()) "LSPosed-модуль: активен ✅" else "LSPosed-модуль: не активен (включите его в LSPosed для этого приложения и перезапустите его)", 13f))
         c1.addView(txt(
-            if (sysOk) "Системный блюр доступен: фон размывается в реальном времени на полной частоте экрана."
-            else "Системный блюр сейчас недоступен (возможно, включён экономитель энергии). Используются скриншоты — около 3 кадров в секунду.", 13f))
+            if (blurEnabledNow()) "Системный блюр: доступен — фон размывается в реальном времени на полной частоте экрана."
+            else "Системный блюр: выключен (экономия энергии, опция «Разрешить размытие на уровне окон» в меню разработчика или нет поддержки в композиторе). Пока используются скриншоты — около 3 кадров в секунду.", 13f))
+        c1.addView(btn("Включить системный блюр (root)") { confirmRoot() })
+        rootInfo = txt("", 13f)
+        c1.addView(rootInfo)
         p1.addView(c1)
 
         val p2 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
