@@ -17,6 +17,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.*
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -35,6 +36,7 @@ class MainActivity : Activity() {
     private fun px(v: Int) = (v * dp).toInt()
     private val purple = Color.rgb(124, 77, 255)
     private val relBase = "https://github.com/txtopiclo4k-beep/Iosvolumebar-releases/releases"
+    private val apiLatest = "https://api.github.com/repos/txtopiclo4k-beep/Iosvolumebar-releases/releases/latest"
 
     private fun round(fill: Int, radiusDp: Int, stroke: Int? = null) = GradientDrawable().apply {
         cornerRadius = radiusDp * dp
@@ -169,6 +171,8 @@ class MainActivity : Activity() {
         c1.addView(seek("blur", "Сила блюра", 1, 25, 10, ""))
         c1.addView(seek("sec", "Время показа", 1, 8, 3, " с"))
         val sysOk = Build.VERSION.SDK_INT >= 31 && try { (getSystemService(WINDOW_SERVICE) as WindowManager).isCrossWindowBlurEnabled } catch (e: Exception) { false }
+        val mod = ModuleState.active()
+        c1.addView(txt(if (mod) "LSPosed-модуль: активен ✅" else "LSPosed-модуль: не активен (включите его в LSPosed для этого приложения)", 13f))
         c1.addView(txt(
             if (sysOk) "Системный блюр доступен: фон размывается в реальном времени на полной частоте экрана."
             else "Системный блюр сейчас недоступен (возможно, включён экономитель энергии). Используются скриншоты — около 3 кадров в секунду.", 13f))
@@ -235,32 +239,60 @@ class MainActivity : Activity() {
         result.text = "Проверяю…"
         dlBtn.visibility = View.GONE
         Thread {
+            var tag: String? = null
+            var url: String? = null
+            var how = ""
+            var errA = ""
+            var errB = ""
             try {
-                val c = URL("$relBase/latest").openConnection() as HttpURLConnection
-                c.instanceFollowRedirects = false
+                val c = URL(apiLatest).openConnection() as HttpURLConnection
                 c.connectTimeout = 10000; c.readTimeout = 10000
                 c.setRequestProperty("User-Agent", "iOSVolume")
+                c.setRequestProperty("Accept", "application/vnd.github+json")
                 val code = c.responseCode
-                val loc = c.getHeaderField("Location")
-                c.disconnect()
-                val cur = currentCode()
-                if (code in 300..399 && loc != null && loc.contains("/tag/")) {
-                    val tag = loc.substringAfterLast("/tag/").substringBefore("?")
-                    val n = tag.trim('v', 'V').toIntOrNull() ?: 0
-                    runOnUiThread {
-                        if (n > cur) {
-                            apkUrl = "$relBase/download/$tag/iosvolume.apk"
-                            result.text = "Доступна новая версия $n (у вас $cur)"
-                            dlBtn.visibility = View.VISIBLE
-                        } else result.text = "Нет доступных обновлений"
+                if (code == 200) {
+                    val j = JSONObject(c.inputStream.bufferedReader().readText())
+                    tag = j.getString("tag_name")
+                    val assets = j.getJSONArray("assets")
+                    for (i in 0 until assets.length()) {
+                        val a = assets.getJSONObject(i)
+                        if (a.getString("name").endsWith(".apk")) url = a.getString("browser_download_url")
                     }
-                } else if (code == 404 || code in 300..399) {
-                    runOnUiThread { result.text = "Нет доступных обновлений" }
+                    how = "api"
+                } else errA = "api HTTP $code"
+                c.disconnect()
+            } catch (e: Exception) { errA = "api ${e.javaClass.simpleName}: ${e.message}" }
+            if (tag == null) {
+                try {
+                    val c = URL("$relBase/latest").openConnection() as HttpURLConnection
+                    c.instanceFollowRedirects = false
+                    c.connectTimeout = 10000; c.readTimeout = 10000
+                    c.setRequestProperty("User-Agent", "iOSVolume")
+                    val code = c.responseCode
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc != null && loc.contains("/tag/")) {
+                        tag = loc.substringAfterLast("/tag/").substringBefore("?")
+                        url = "$relBase/download/$tag/iosvolume.apk"
+                        how = "redirect"
+                    } else errB = "redirect HTTP $code, Location=$loc"
+                } catch (e: Exception) { errB = "redirect ${e.javaClass.simpleName}: ${e.message}" }
+            }
+            val cur = currentCode()
+            val t = tag
+            if (t == null) {
+                runOnUiThread { result.text = "Не удалось проверить.\n$errA\n$errB" }
+                return@Thread
+            }
+            val n = t.filter { it.isDigit() }.toIntOrNull() ?: 0
+            runOnUiThread {
+                if (n > cur) {
+                    apkUrl = url ?: "$relBase/download/$t/iosvolume.apk"
+                    result.text = "Доступна новая версия $n (у вас $cur) [$how]"
+                    dlBtn.visibility = View.VISIBLE
                 } else {
-                    runOnUiThread { result.text = "Сервер ответил кодом $code" }
+                    result.text = "Обновлений нет: на сервере $n, у вас $cur [$how, тег $t]"
                 }
-            } catch (e: Exception) {
-                runOnUiThread { result.text = "Ошибка проверки: ${e.javaClass.simpleName}: ${e.message}" }
             }
         }.start()
     }
