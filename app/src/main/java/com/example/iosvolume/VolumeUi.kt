@@ -1,31 +1,57 @@
 package com.example.iosvolume
 
 import android.animation.ValueAnimator
-import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Choreographer
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.Window
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 
+object SurfaceBlur {
+    @Volatile var failed = false
+    @Volatile var lastError: String? = null
+    private var txCls: Class<*>? = null
+    private var scCls: Class<*>? = null
+
+    fun apply(v: View, radius: Int, corner: Float): Boolean {
+        if (failed) return false
+        try {
+            val vri = View::class.java.getMethod("getViewRootImpl").invoke(v) ?: return false
+            val sc = vri.javaClass.getMethod("getSurfaceControl").invoke(vri) ?: return false
+            val sCls = scCls ?: Class.forName("android.view.SurfaceControl").also { scCls = it }
+            val tCls = txCls ?: Class.forName("android.view.SurfaceControl\$Transaction").also { txCls = it }
+            val isValid = sCls.getMethod("isValid").invoke(sc) as? Boolean ?: false
+            if (!isValid) return false
+            val tx = tCls.getConstructor().newInstance()
+            tCls.getMethod("setBackgroundBlurRadius", sCls, Int::class.javaPrimitiveType).invoke(tx, sc, radius)
+            tCls.getMethod("setCornerRadius", sCls, Float::class.javaPrimitiveType).invoke(tx, sc, corner)
+            tCls.getMethod("apply").invoke(tx)
+            try { tCls.getMethod("close").invoke(tx) } catch (e: Throwable) {}
+            return true
+        } catch (t: Throwable) {
+            val c = t.cause ?: t
+            lastError = c.javaClass.simpleName + ": " + c.message
+            failed = true
+            return false
+        }
+    }
+}
+
 class VolumeUi(private val ctx: Context) {
-    private class BlurWin(val dlg: Dialog, val win: Window, val bg: GradientDrawable)
+    private class BlurWin(val view: View, val lp: WindowManager.LayoutParams)
 
     var logger: ((String) -> Unit)? = null
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -45,8 +71,7 @@ class VolumeUi(private val ctx: Context) {
     private var lastKey = -1
     private var lastKeyTime = 0L
     private var firstLogged = false
-    private var blurLogged = false
-    private var blurDisabled = false
+    private var errLogged = false
     private var useSys = false
     private var blurWin: BlurWin? = null
     private var mixerBlur: BlurWin? = null
@@ -117,7 +142,7 @@ class VolumeUi(private val ctx: Context) {
     private fun blurRadiusPx() = (cfg.blur * 2.5f * dens).toInt().coerceIn(1, 400)
 
     private fun sysAvail(): Boolean {
-        if (Build.VERSION.SDK_INT < 31 || blurDisabled) return false
+        if (Build.VERSION.SDK_INT < 31 || SurfaceBlur.failed) return false
         return try { wm.isCrossWindowBlurEnabled } catch (e: Throwable) { false }
     }
 
@@ -137,52 +162,24 @@ class VolumeUi(private val ctx: Context) {
         return false
     }
 
-    private fun addBlur(x: Int, y: Int, w: Int, h: Int, radius: Int, corner: Float): BlurWin? {
+    private fun addBlur(x: Int, y: Int, w: Int, h: Int): BlurWin? {
         if (Build.VERSION.SDK_INT < 31) return null
         return try {
-            val themed = ContextThemeWrapper(ctx, android.R.style.Theme_Translucent_NoTitleBar)
-            val dlg = Dialog(themed, android.R.style.Theme_Translucent_NoTitleBar)
-            dlg.setCancelable(false)
-            dlg.setContentView(View(themed))
-            val win = dlg.window ?: return null
-            val bg = GradientDrawable()
-            bg.cornerRadius = corner
-            bg.setColor(Color.argb(8, 255, 255, 255))
-            win.setBackgroundDrawable(bg)
-            win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            win.addFlags(
+            val v = View(ctx)
+            v.setBackgroundColor(Color.argb(10, 255, 255, 255))
+            val l = WindowManager.LayoutParams(
+                w.coerceAtLeast(1), h.coerceAtLeast(1), winType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
             )
-            win.setGravity(Gravity.TOP or Gravity.START)
-            win.setType(winType)
-            val a = win.attributes
-            a.x = x
-            a.y = y
-            a.width = w.coerceAtLeast(1)
-            a.height = h.coerceAtLeast(1)
-            a.title = "iOSVolumeBlur"
-            a.windowAnimations = 0
-            win.attributes = a
-            win.setBackgroundBlurRadius(radius)
-            dlg.show()
-            val decor = win.decorView
-            decor.post {
-                val sw = screenW(); val sh = screenH()
-                if (!blurLogged) {
-                    blurLogged = true
-                    logger?.invoke("окно блюра: ${decor.width}x${decor.height}, нужно ${w}x${h}")
-                }
-                if (decor.width > sw * 0.9f && decor.height > sh * 0.9f) {
-                    blurDisabled = true
-                    try { dlg.dismiss() } catch (e: Throwable) {}
-                    logger?.invoke("окно блюра развернулось на весь экран, блюр отключён")
-                }
-            }
-            BlurWin(dlg, win, bg)
+            l.gravity = Gravity.TOP or Gravity.START
+            l.title = "iOSVolumeBlur"
+            l.x = x; l.y = y
+            if (addWin(v, l)) BlurWin(v, l) else null
         } catch (e: Throwable) {
             logger?.invoke("blur: ${e.javaClass.simpleName} ${e.message}")
             null
@@ -191,7 +188,7 @@ class VolumeUi(private val ctx: Context) {
 
     private fun dismissBlur(b: BlurWin?) {
         if (b == null) return
-        try { b.dlg.dismiss() } catch (e: Throwable) {}
+        try { wm.removeView(b.view) } catch (e: Throwable) {}
     }
 
     private fun removeBlur() {
@@ -199,24 +196,26 @@ class VolumeUi(private val ctx: Context) {
         blurWin = null
     }
 
+    private fun reportBlurError() {
+        val e = SurfaceBlur.lastError
+        if (e != null && !errLogged) { errLogged = true; logger?.invoke("блюр через SurfaceControl не работает: $e") }
+    }
+
     private fun syncBlur() {
         val b = blurWin ?: return
-        if (Build.VERSION.SDK_INT < 31 || blurDisabled) return
+        if (Build.VERSION.SDK_INT < 31) return
         val w = lp.width - 2 * pad
         val h = lp.height - 2 * pad
         if (w <= 0 || h <= 0) return
         val cx = lp.x + pad + w / 2f + panel.translationX
         val cy = lp.y + pad + h / 2f + panel.translationY
-        try {
-            val a = b.win.attributes
-            a.x = (cx - w / 2f).toInt()
-            a.y = (cy - h / 2f).toInt()
-            a.width = w
-            a.height = h
-            b.bg.cornerRadius = minOf(w, h) / 2f
-            b.win.attributes = a
-            b.win.setBackgroundBlurRadius((blurRadiusPx() * panel.alpha.coerceIn(0f, 1f)).toInt())
-        } catch (e: Throwable) {}
+        b.lp.x = (cx - w / 2f).toInt()
+        b.lp.y = (cy - h / 2f).toInt()
+        b.lp.width = w
+        b.lp.height = h
+        try { wm.updateViewLayout(b.view, b.lp) } catch (e: Throwable) {}
+        SurfaceBlur.apply(b.view, (blurRadiusPx() * panel.alpha.coerceIn(0f, 1f)).toInt(), minOf(w, h) / 2f)
+        reportBlurError()
     }
 
     private fun tick(ms: Long) {
@@ -317,7 +316,7 @@ class VolumeUi(private val ctx: Context) {
         if (useSys) {
             val w = lp.width - 2 * pad
             val h = lp.height - 2 * pad
-            blurWin = addBlur(lp.x + pad, lp.y + pad, w, h, 0, minOf(w, h) / 2f)
+            blurWin = addBlur(lp.x + pad, lp.y + pad, w, h)
             if (blurWin == null) useSys = false
         }
         panel.sys = useSys
@@ -327,7 +326,7 @@ class VolumeUi(private val ctx: Context) {
         panel.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(260)
             .setInterpolator(OvershootInterpolator(1.4f)).start()
         handler.postDelayed(hide, cfg.sec * 1000L)
-        if (useSys) { syncBlur(); tick(600) }
+        if (useSys) { syncBlur(); tick(700) }
     }
 
     private fun animateThick(target: Int) {
@@ -436,15 +435,14 @@ class VolumeUi(private val ctx: Context) {
         val top = top0.coerceIn(0, maxOf(0, sh - hpx))
         mixer = box
         if (useSys) {
-            val mb = addBlur(left, top, wpx, hpx, 0, 26 * d)
+            val mb = addBlur(left, top, wpx, hpx)
             mixerBlur = mb
-            if (mb != null && Build.VERSION.SDK_INT >= 31) {
+            if (mb != null) {
                 val rad = blurRadiusPx()
+                val corner = 26 * d
                 ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 240
-                    addUpdateListener {
-                        try { mb.win.setBackgroundBlurRadius((rad * it.animatedFraction).toInt()) } catch (e: Throwable) {}
-                    }
+                    duration = 260
+                    addUpdateListener { SurfaceBlur.apply(mb.view, (rad * it.animatedFraction).toInt(), corner) }
                     start()
                 }
             }

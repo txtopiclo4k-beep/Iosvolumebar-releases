@@ -29,6 +29,7 @@ import java.net.URL
 
 class MainActivity : Activity() {
     private lateinit var plaque: LinearLayout
+    private lateinit var diagBox: LinearLayout
     private lateinit var diagView: TextView
     private lateinit var box: FrameLayout
     private lateinit var result: TextView
@@ -202,10 +203,10 @@ class MainActivity : Activity() {
         val b = blurEnabledNow()
         plaque.addView(row(m, "Модуль LSPosed включён для этого приложения"))
         plaque.addView(row(s, "Модуль работает в SystemUI"))
-        plaque.addView(row(b, "Системный блюр доступен"))
+        plaque.addView(row(b, "Блюр окон доступен"))
         plaque.addView(row(hasSecure(), "Настройки передаются в SystemUI (нужен root)"))
-        if (!m) plaque.addView(txt("В LSPosed включите модуль «iOS Volume» и отметьте в области действия «Система» (com.android.systemui) и это приложение, потом перезапустите SystemUI.", 12f))
-        else if (!s) plaque.addView(txt("Перезапустите SystemUI кнопкой ниже. Если не помогает — откройте «Диагностика» и пришлите её текст.", 12f))
+        if (!m) plaque.addView(txt("В LSPosed включите модуль «iOS Volume» и отметьте в области действия «Система» (com.android.systemui) и это приложение, потом перезапустите SystemUI из «Диагностики».", 12f))
+        else if (!s) plaque.addView(txt("Откройте «Диагностика» и нажмите «Перезапустить SystemUI».", 12f))
         val d = getSharedPreferences("state", MODE_PRIVATE).getString("diag", null) ?: gl("iosvol_diag")
         diagView.text = d ?: "Диагностики пока нет: SystemUI ещё не отвечал. Версия сборки ${currentCode()}."
     }
@@ -241,10 +242,12 @@ class MainActivity : Activity() {
         head.addView(txt("iOS Volume", 26f, true))
         plaque = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         head.addView(plaque)
-        head.addView(btn("Перезапустить SystemUI (root)") { restartSysUi() })
-        diagView = txt("", 11f, false, Color.rgb(170, 170, 178)).apply { setTextIsSelectable(true); visibility = View.GONE }
-        head.addView(btn("Диагностика") { rebuildStatus(); diagView.visibility = if (diagView.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
-        head.addView(diagView)
+        diagBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        diagBox.addView(btn("Перезапустить SystemUI (root)") { restartSysUi() })
+        diagView = txt("", 11f, false, Color.rgb(170, 170, 178)).apply { setTextIsSelectable(true) }
+        diagBox.addView(diagView)
+        head.addView(btn("Диагностика") { rebuildStatus(); diagBox.visibility = if (diagBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
+        head.addView(diagBox)
         root.addView(head)
 
         val prev = card()
@@ -286,7 +289,7 @@ class MainActivity : Activity() {
             isChecked = Cfg.get(context, "hide", 1) == 1
             setOnCheckedChangeListener { _, b -> Cfg.put(context, "hide", if (b) 1 else 0) }
         })
-        c1.addView(txt("Если в плашке выше стоит крестик у «Системный блюр», включите «Разрешить размытие на уровне окон» в меню разработчика или нажмите кнопку ниже.", 13f))
+        c1.addView(txt("Блюр применяется из SystemUI к окну панели и его углам, на весь экран он не распространяется. Если в плашке стоит крестик у «Блюр окон», включите «Разрешить размытие на уровне окон» в меню разработчика или нажмите кнопку ниже.", 13f))
         c1.addView(btn("Включить системный блюр (root)") { confirmRoot() })
         p1.addView(c1)
 
