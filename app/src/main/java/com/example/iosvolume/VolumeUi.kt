@@ -1,19 +1,23 @@
 package com.example.iosvolume
 
 import android.animation.ValueAnimator
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Choreographer
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
@@ -21,6 +25,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 class VolumeUi(private val ctx: Context) {
+    private class BlurWin(val dlg: Dialog, val win: Window, val bg: GradientDrawable)
+
     var logger: ((String) -> Unit)? = null
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -40,8 +46,8 @@ class VolumeUi(private val ctx: Context) {
     private var lastKeyTime = 0L
     private var firstLogged = false
     private var useSys = false
-    private var blurPair: Pair<View, WindowManager.LayoutParams>? = null
-    private var mixerBlur: Pair<View, WindowManager.LayoutParams>? = null
+    private var blurWin: BlurWin? = null
+    private var mixerBlur: BlurWin? = null
     private var tickUntil = 0L
     private var tickRunning = false
     private var anim: ValueAnimator? = null
@@ -57,7 +63,7 @@ class VolumeUi(private val ctx: Context) {
     private val closeMixer = Runnable { closeMixerNow() }
     private val ticker = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            if (!attached || blurPair == null) { tickRunning = false; return }
+            if (!attached || blurWin == null) { tickRunning = false; return }
             syncBlur()
             if (SystemClock.uptimeMillis() < tickUntil) Choreographer.getInstance().postFrameCallback(this)
             else tickRunning = false
@@ -129,61 +135,77 @@ class VolumeUi(private val ctx: Context) {
         return false
     }
 
-    private fun addBlur(x: Int, y: Int, w: Int, h: Int, radius: Int): Pair<View, WindowManager.LayoutParams>? {
+    private fun addBlur(x: Int, y: Int, w: Int, h: Int, radius: Int, corner: Float): BlurWin? {
         if (Build.VERSION.SDK_INT < 31) return null
         return try {
-            val v = View(ctx)
-            v.setBackgroundColor(Color.argb(6, 255, 255, 255))
-            val l = WindowManager.LayoutParams(
-                w.coerceAtLeast(1), h.coerceAtLeast(1), winType,
+            val themed = ContextThemeWrapper(ctx, android.R.style.Theme_Translucent_NoTitleBar)
+            val dlg = Dialog(themed, android.R.style.Theme_Translucent_NoTitleBar)
+            dlg.setCancelable(false)
+            dlg.setContentView(View(themed))
+            val win = dlg.window ?: return null
+            val bg = GradientDrawable()
+            bg.cornerRadius = corner
+            bg.setColor(Color.argb(8, 255, 255, 255))
+            win.setBackgroundDrawable(bg)
+            win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            win.addFlags(
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
-                PixelFormat.TRANSLUCENT
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             )
-            l.gravity = Gravity.TOP or Gravity.START
-            l.title = "iOSVolumeBlur"
-            l.x = x; l.y = y
-            l.setBlurBehindRadius(radius)
-            if (addWin(v, l)) Pair(v, l) else null
-        } catch (e: Throwable) { null }
+            win.setGravity(Gravity.TOP or Gravity.START)
+            win.setType(winType)
+            val a = win.attributes
+            a.x = x
+            a.y = y
+            a.width = w.coerceAtLeast(1)
+            a.height = h.coerceAtLeast(1)
+            a.title = "iOSVolumeBlur"
+            a.windowAnimations = 0
+            win.attributes = a
+            win.setBackgroundBlurRadius(radius)
+            dlg.show()
+            BlurWin(dlg, win, bg)
+        } catch (e: Throwable) {
+            logger?.invoke("blur: ${e.javaClass.simpleName} ${e.message}")
+            null
+        }
+    }
+
+    private fun dismissBlur(b: BlurWin?) {
+        if (b == null) return
+        try { b.dlg.dismiss() } catch (e: Throwable) {}
     }
 
     private fun removeBlur() {
-        val pr = blurPair ?: return
-        try { wm.removeView(pr.first) } catch (e: Throwable) {}
-        blurPair = null
+        dismissBlur(blurWin)
+        blurWin = null
     }
 
     private fun syncBlur() {
-        val pr = blurPair ?: return
+        val b = blurWin ?: return
         if (Build.VERSION.SDK_INT < 31) return
         val w = lp.width - 2 * pad
         val h = lp.height - 2 * pad
         if (w <= 0 || h <= 0) return
-        val t = minOf(w, h).toFloat()
-        val r = t / 2f
-        val long = maxOf(w, h).toFloat()
-        val sw = t * 0.9f
-        val sl = (long - r * 1.12f).coerceAtLeast(sw)
-        val bw = if (vertical) sw else sl
-        val bh = if (vertical) sl else sw
         val cx = lp.x + pad + w / 2f + panel.translationX
         val cy = lp.y + pad + h / 2f + panel.translationY
-        val l = pr.second
-        l.x = (cx - bw / 2f).toInt()
-        l.y = (cy - bh / 2f).toInt()
-        l.width = bw.toInt().coerceAtLeast(1)
-        l.height = bh.toInt().coerceAtLeast(1)
-        l.setBlurBehindRadius((blurRadiusPx() * panel.alpha.coerceIn(0f, 1f)).toInt())
-        try { wm.updateViewLayout(pr.first, l) } catch (e: Throwable) {}
+        try {
+            val a = b.win.attributes
+            a.x = (cx - w / 2f).toInt()
+            a.y = (cy - h / 2f).toInt()
+            a.width = w
+            a.height = h
+            b.bg.cornerRadius = minOf(w, h) / 2f
+            b.win.attributes = a
+            b.win.setBackgroundBlurRadius((blurRadiusPx() * panel.alpha.coerceIn(0f, 1f)).toInt())
+        } catch (e: Throwable) {}
     }
 
     private fun tick(ms: Long) {
-        if (blurPair == null) return
+        if (blurWin == null) return
         tickUntil = SystemClock.uptimeMillis() + ms
         if (!tickRunning) {
             tickRunning = true
@@ -277,8 +299,10 @@ class VolumeUi(private val ctx: Context) {
         setShift(1f)
         removeBlur()
         if (useSys) {
-            blurPair = addBlur(lp.x + pad, lp.y + pad, lp.width - 2 * pad, lp.height - 2 * pad, 0)
-            if (blurPair == null) useSys = false
+            val w = lp.width - 2 * pad
+            val h = lp.height - 2 * pad
+            blurWin = addBlur(lp.x + pad, lp.y + pad, w, h, 0, minOf(w, h) / 2f)
+            if (blurWin == null) useSys = false
         }
         panel.sys = useSys
         if (!addWin(panel, lp)) { removeBlur(); logger?.invoke("панель не добавлена"); return }
@@ -396,16 +420,14 @@ class VolumeUi(private val ctx: Context) {
         val top = top0.coerceIn(0, maxOf(0, sh - hpx))
         mixer = box
         if (useSys) {
-            val ins = (8 * d).toInt()
-            val mb = addBlur(left + ins, top + ins, wpx - 2 * ins, hpx - 2 * ins, 0)
+            val mb = addBlur(left, top, wpx, hpx, 0, 26 * d)
             mixerBlur = mb
             if (mb != null && Build.VERSION.SDK_INT >= 31) {
                 val rad = blurRadiusPx()
                 ValueAnimator.ofFloat(0f, 1f).apply {
                     duration = 240
                     addUpdateListener {
-                        mb.second.setBlurBehindRadius((rad * it.animatedFraction).toInt())
-                        try { wm.updateViewLayout(mb.first, mb.second) } catch (e: Throwable) {}
+                        try { mb.win.setBackgroundBlurRadius((rad * it.animatedFraction).toInt()) } catch (e: Throwable) {}
                     }
                     start()
                 }
@@ -427,7 +449,7 @@ class VolumeUi(private val ctx: Context) {
         }
         box.alpha = 0f
         box.scaleX = 0.9f; box.scaleY = 0.9f
-        if (!addWin(box, mlp)) { mixer = null; return }
+        if (!addWin(box, mlp)) { dismissBlur(mixerBlur); mixerBlur = null; mixer = null; return }
         box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
         cols.forEachIndexed { i, col ->
             col.alpha = 0f
@@ -450,10 +472,10 @@ class VolumeUi(private val ctx: Context) {
             if (b != null) {
                 b.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(160).withEndAction {
                     try { wm.removeView(b) } catch (e: Throwable) {}
-                    if (mb != null) { try { wm.removeView(mb.first) } catch (e: Throwable) {} }
+                    dismissBlur(mb)
                 }.start()
-            } else if (mb != null) {
-                try { wm.removeView(mb.first) } catch (e: Throwable) {}
+            } else {
+                dismissBlur(mb)
             }
             handler.postDelayed(hide, cfg.sec * 1000L)
         }
