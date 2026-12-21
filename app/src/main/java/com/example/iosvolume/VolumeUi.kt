@@ -2,14 +2,16 @@ package com.example.iosvolume
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
-import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -20,43 +22,13 @@ import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 
-object SurfaceBlur {
-    @Volatile var failed = false
-    @Volatile var lastError: String? = null
-    private var txCls: Class<*>? = null
-    private var scCls: Class<*>? = null
-
-    fun apply(v: View, radius: Int, corner: Float): Boolean {
-        if (failed) return false
-        try {
-            val vri = View::class.java.getMethod("getViewRootImpl").invoke(v) ?: return false
-            val sc = vri.javaClass.getMethod("getSurfaceControl").invoke(vri) ?: return false
-            val sCls = scCls ?: Class.forName("android.view.SurfaceControl").also { scCls = it }
-            val tCls = txCls ?: Class.forName("android.view.SurfaceControl\$Transaction").also { txCls = it }
-            val isValid = sCls.getMethod("isValid").invoke(sc) as? Boolean ?: false
-            if (!isValid) return false
-            val tx = tCls.getConstructor().newInstance()
-            tCls.getMethod("setBackgroundBlurRadius", sCls, Int::class.javaPrimitiveType).invoke(tx, sc, radius)
-            tCls.getMethod("setCornerRadius", sCls, Float::class.javaPrimitiveType).invoke(tx, sc, corner)
-            tCls.getMethod("apply").invoke(tx)
-            try { tCls.getMethod("close").invoke(tx) } catch (e: Throwable) {}
-            return true
-        } catch (t: Throwable) {
-            val c = t.cause ?: t
-            lastError = c.javaClass.simpleName + ": " + c.message
-            failed = true
-            return false
-        }
-    }
-}
-
 class VolumeUi(private val ctx: Context) {
-    private class BlurWin(val view: View, val lp: WindowManager.LayoutParams)
-
     var logger: ((String) -> Unit)? = null
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val handler = Handler(Looper.getMainLooper())
+    private val capThread = HandlerThread("iosvol-cap").also { it.start() }
+    private val capH = Handler(capThread.looper)
     private val panel = GlassPanelView(ctx)
     private val lp = WindowManager.LayoutParams()
     private var cfg = Cfg.S(0, 2, 100, 10, 2, 50, 100, 100)
@@ -71,15 +43,16 @@ class VolumeUi(private val ctx: Context) {
     private var lastKey = -1
     private var lastKeyTime = 0L
     private var firstLogged = false
-    private var errLogged = false
-    private var useSys = false
-    private var blurWin: BlurWin? = null
-    private var mixerBlur: BlurWin? = null
-    private var tickUntil = 0L
-    private var tickRunning = false
     private var anim: ValueAnimator? = null
     private var mixer: GlassBox? = null
     private var mixerOpen = false
+    private var mixerRect = Rect()
+    private val mixerSl = ArrayList<Pair<GlassPanelView, Rect>>()
+    @Volatile private var capRunning = false
+    @Volatile private var capDisabled = false
+    private var capFails = 0
+    private var capLogged = false
+    private var lastBackdrop: Bitmap? = null
 
     private val dens get() = ctx.resources.displayMetrics.density
     private val pad get() = (28 * dens).toInt()
@@ -88,14 +61,6 @@ class VolumeUi(private val ctx: Context) {
     private val thick get() = (64 * dens * cfg.size / 100f).toInt()
     private val hide = Runnable { fadeOut() }
     private val closeMixer = Runnable { closeMixerNow() }
-    private val ticker = object : Choreographer.FrameCallback {
-        override fun doFrame(frameTimeNanos: Long) {
-            if (!attached || blurWin == null) { tickRunning = false; return }
-            syncBlur()
-            if (SystemClock.uptimeMillis() < tickUntil) Choreographer.getInstance().postFrameCallback(this)
-            else tickRunning = false
-        }
-    }
 
     init {
         lp.width = 100
@@ -139,12 +104,6 @@ class VolumeUi(private val ctx: Context) {
         val lim = ((if (vertical) sh else sw) * 0.9f).toInt()
         return minOf(base, lim)
     }
-    private fun blurRadiusPx() = (cfg.blur * 2.5f * dens).toInt().coerceIn(1, 400)
-
-    private fun sysAvail(): Boolean {
-        if (Build.VERSION.SDK_INT < 31 || SurfaceBlur.failed) return false
-        return try { wm.isCrossWindowBlurEnabled } catch (e: Throwable) { false }
-    }
 
     private fun addWin(v: View, p: WindowManager.LayoutParams): Boolean {
         val order = linkedSetOf(winType, 2020, 2024, 2038, 2010)
@@ -162,69 +121,89 @@ class VolumeUi(private val ctx: Context) {
         return false
     }
 
-    private fun addBlur(x: Int, y: Int, w: Int, h: Int): BlurWin? {
-        if (Build.VERSION.SDK_INT < 31) return null
-        return try {
-            val v = View(ctx)
-            v.setBackgroundColor(Color.argb(10, 255, 255, 255))
-            val l = WindowManager.LayoutParams(
-                w.coerceAtLeast(1), h.coerceAtLeast(1), winType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-            )
-            l.gravity = Gravity.TOP or Gravity.START
-            l.title = "iOSVolumeBlur"
-            l.x = x; l.y = y
-            if (addWin(v, l)) BlurWin(v, l) else null
-        } catch (e: Throwable) {
-            logger?.invoke("blur: ${e.javaClass.simpleName} ${e.message}")
-            null
+    private fun neighbor(r: Rect, sw: Int, sh: Int, order: IntArray): Rect {
+        val w = r.width(); val h = r.height(); val gap = (6 * dens).toInt()
+        for (o in order) {
+            val c = Rect(r)
+            when (o) {
+                0 -> c.offset(-(w + gap), 0)
+                1 -> c.offset(w + gap, 0)
+                2 -> c.offset(0, -(h + gap))
+                else -> c.offset(0, h + gap)
+            }
+            if (c.left >= 0 && c.top >= 0 && c.right <= sw && c.bottom <= sh) return c
+        }
+        val c = Rect(r)
+        c.intersect(0, 0, sw, sh)
+        return c
+    }
+
+    private fun panelOrder() = when (ePos) {
+        2 -> intArrayOf(0, 1, 2, 3)
+        0 -> intArrayOf(1, 0, 2, 3)
+        1 -> intArrayOf(3, 2, 0, 1)
+        else -> intArrayOf(2, 3, 0, 1)
+    }
+
+    private fun failCap() {
+        capFails++
+        if (capFails >= 3 && !capDisabled) {
+            capDisabled = true
+            logger?.invoke("захват экрана не работает: " + ScreenGrab.err)
         }
     }
 
-    private fun dismissBlur(b: BlurWin?) {
-        if (b == null) return
-        try { wm.removeView(b.view) } catch (e: Throwable) {}
-    }
-
-    private fun removeBlur() {
-        dismissBlur(blurWin)
-        blurWin = null
-    }
-
-    private fun reportBlurError() {
-        val e = SurfaceBlur.lastError
-        if (e != null && !errLogged) { errLogged = true; logger?.invoke("блюр через SurfaceControl не работает: $e") }
-    }
-
-    private fun syncBlur() {
-        val b = blurWin ?: return
-        if (Build.VERSION.SDK_INT < 31) return
-        val w = lp.width - 2 * pad
-        val h = lp.height - 2 * pad
-        if (w <= 0 || h <= 0) return
-        val cx = lp.x + pad + w / 2f + panel.translationX
-        val cy = lp.y + pad + h / 2f + panel.translationY
-        b.lp.x = (cx - w / 2f).toInt()
-        b.lp.y = (cy - h / 2f).toInt()
-        b.lp.width = w
-        b.lp.height = h
-        try { wm.updateViewLayout(b.view, b.lp) } catch (e: Throwable) {}
-        SurfaceBlur.apply(b.view, (blurRadiusPx() * panel.alpha.coerceIn(0f, 1f)).toInt(), minOf(w, h) / 2f)
-        reportBlurError()
-    }
-
-    private fun tick(ms: Long) {
-        if (blurWin == null) return
-        tickUntil = SystemClock.uptimeMillis() + ms
-        if (!tickRunning) {
-            tickRunning = true
-            Choreographer.getInstance().postFrameCallback(ticker)
+    private val capLoop = object : Runnable {
+        override fun run() {
+            if (!(attached || mixerOpen) || capDisabled || cfg.style == 2) { capRunning = false; return }
+            val t0 = SystemClock.uptimeMillis()
+            try {
+                val sw = screenW(); val sh = screenH()
+                if (attached) {
+                    val r = Cfg.rect(ePos, sw, sh, thick, length(sw, sh), margin(), eOff)
+                    val src = neighbor(r, sw, sh, panelOrder())
+                    val bmp = ScreenGrab.grab(src, (r.width() / 2).coerceAtLeast(2), (r.height() / 2).coerceAtLeast(2))
+                    if (bmp != null) {
+                        capFails = 0
+                        val bl = Blur.make(bmp, cfg.blur)
+                        if (!capLogged) { capLogged = true; logger?.invoke("захват экрана работает: ${bmp.width}x${bmp.height} за ${SystemClock.uptimeMillis() - t0} мс") }
+                        handler.post { lastBackdrop = bl; panel.backdrop = bl; panel.invalidate() }
+                    } else failCap()
+                }
+                if (mixerOpen) {
+                    val mr = Rect(mixerRect)
+                    val src = neighbor(mr, sw, sh, intArrayOf(3, 2, 0, 1))
+                    val sc = 2
+                    val bmp = ScreenGrab.grab(src, (mr.width() / sc).coerceAtLeast(2), (mr.height() / sc).coerceAtLeast(2))
+                    if (bmp != null) {
+                        val boxBl = Blur.make(bmp, cfg.blur)
+                        val pieces = ArrayList<Pair<GlassPanelView, Bitmap>>()
+                        for ((sl, rel) in mixerSl) {
+                            val x = (rel.left / sc).coerceIn(0, bmp.width - 2)
+                            val y = (rel.top / sc).coerceIn(0, bmp.height - 2)
+                            val ww = (rel.width() / sc).coerceIn(2, bmp.width - x)
+                            val hh = (rel.height() / sc).coerceIn(2, bmp.height - y)
+                            try { pieces.add(Pair(sl, Blur.make(Bitmap.createBitmap(bmp, x, y, ww, hh), cfg.blur))) } catch (e: Throwable) {}
+                        }
+                        handler.post {
+                            mixer?.let { it.backdrop = boxBl; it.invalidate() }
+                            for ((sl, bm) in pieces) { sl.edge = 0; sl.backdrop = bm; sl.invalidate() }
+                        }
+                    } else failCap()
+                }
+            } catch (t: Throwable) {
+                ScreenGrab.err = t.javaClass.simpleName + " " + t.message
+                failCap()
+            }
+            if (capDisabled) { capRunning = false; return }
+            capH.postDelayed(this, maxOf(0L, 16L - (SystemClock.uptimeMillis() - t0)))
         }
+    }
+
+    private fun startCapture() {
+        if (capRunning || capDisabled || cfg.style == 2) return
+        capRunning = true
+        capH.post(capLoop)
     }
 
     private fun placeLp() {
@@ -274,7 +253,6 @@ class VolumeUi(private val ctx: Context) {
         handler.removeCallbacks(hide)
         if (!attached) {
             cfg = RemoteCfg.load(ctx)
-            useSys = cfg.style != 2 && sysAvail()
             attach(level)
             return
         }
@@ -288,7 +266,6 @@ class VolumeUi(private val ctx: Context) {
         setShift(0f)
         panel.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(120).start()
         if (!collapsed) panel.wobble()
-        tick(500)
         handler.postDelayed(hide, cfg.sec * 1000L)
     }
 
@@ -306,27 +283,20 @@ class VolumeUi(private val ctx: Context) {
         panel.edge = ePos
         panel.pad = pad
         panel.fullThick = thick
-        panel.backdrop = null
+        panel.backdrop = lastBackdrop
+        panel.sys = false
         panel.expand = if (iconOn) 1f else 0f
         panel.setLevel(level, false)
         panel.alpha = 0f
         panel.scaleX = 1f; panel.scaleY = 1f
         setShift(1f)
-        removeBlur()
-        if (useSys) {
-            val w = lp.width - 2 * pad
-            val h = lp.height - 2 * pad
-            blurWin = addBlur(lp.x + pad, lp.y + pad, w, h)
-            if (blurWin == null) useSys = false
-        }
-        panel.sys = useSys
-        if (!addWin(panel, lp)) { removeBlur(); logger?.invoke("панель не добавлена"); return }
+        if (!addWin(panel, lp)) { logger?.invoke("панель не добавлена"); return }
         attached = true
         attachTime = SystemClock.uptimeMillis()
         panel.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(260)
             .setInterpolator(OvershootInterpolator(1.4f)).start()
         handler.postDelayed(hide, cfg.sec * 1000L)
-        if (useSys) { syncBlur(); tick(700) }
+        startCapture()
     }
 
     private fun animateThick(target: Int) {
@@ -342,7 +312,6 @@ class VolumeUi(private val ctx: Context) {
                 if (iconOn) panel.expand = ((v - thin).toFloat() / (thick - thin).coerceAtLeast(1)).coerceIn(0f, 1f)
                 if (attached) {
                     try { wm.updateViewLayout(panel, lp) } catch (e: Throwable) {}
-                    syncBlur()
                 }
             }
             start()
@@ -354,12 +323,10 @@ class VolumeUi(private val ctx: Context) {
         val px = 16 * dens
         val tx = when (ePos) { 0 -> -px; 2 -> px; else -> 0f }
         val ty = when (ePos) { 1 -> -px; 3 -> px; else -> 0f }
-        tick(360)
         panel.animate().alpha(0f).translationX(tx).translationY(ty).setDuration(220).withEndAction {
             if (attached && !mixerOpen) {
                 try { wm.removeView(panel) } catch (e: Throwable) {}
                 attached = false
-                removeBlur()
             }
         }.start()
     }
@@ -371,7 +338,7 @@ class VolumeUi(private val ctx: Context) {
         val sc = cfg.msc / 100f
         val box = GlassBox(ctx)
         box.mode = cfg.style
-        box.sys = useSys
+        box.sys = false
         val bp = (14 * d * sc).toInt()
         box.setPadding(bp, bp, bp, (12 * d * sc).toInt())
         val items = listOf(
@@ -390,6 +357,7 @@ class VolumeUi(private val ctx: Context) {
         val sliderH = (180 * d * sc).toInt()
         val iconS = (30 * d * sc).toInt()
         val cols = ArrayList<LinearLayout>()
+        val sliders = ArrayList<Pair<GlassPanelView, LinearLayout>>()
         for ((kind, name, stream) in items) {
             val col = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
@@ -401,7 +369,7 @@ class VolumeUi(private val ctx: Context) {
                 vertical = true
                 expand = 0f
                 pad = sp
-                sys = useSys
+                sys = false
                 setLevel(am.getStreamVolume(stream).toFloat() / mx, false)
                 onLevel = { v ->
                     try { am.setStreamVolume(stream, Math.round(v * mx), 0) } catch (e: Throwable) {}
@@ -419,6 +387,7 @@ class VolumeUi(private val ctx: Context) {
             })
             box.addView(col, LinearLayout.LayoutParams(colW, ViewGroup.LayoutParams.WRAP_CONTENT))
             cols.add(col)
+            sliders.add(Pair(s, col))
         }
         val wpx = colW * 6 + bp * 2
         box.measure(View.MeasureSpec.makeMeasureSpec(wpx, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
@@ -433,20 +402,16 @@ class VolumeUi(private val ctx: Context) {
             else -> { left = (sw - wpx) / 2; top0 = sh - gap - hpx }
         }
         val top = top0.coerceIn(0, maxOf(0, sh - hpx))
-        mixer = box
-        if (useSys) {
-            val mb = addBlur(left, top, wpx, hpx)
-            mixerBlur = mb
-            if (mb != null) {
-                val rad = blurRadiusPx()
-                val corner = 26 * d
-                ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 260
-                    addUpdateListener { SurfaceBlur.apply(mb.view, (rad * it.animatedFraction).toInt(), corner) }
-                    start()
-                }
-            }
+        mixerRect = Rect(left, top, left + wpx, top + hpx)
+        mixerSl.clear()
+        for ((s, col) in sliders) {
+            val l = col.left + s.left + sp
+            val t = col.top + s.top + sp
+            mixerSl.add(Pair(s, Rect(l, t, l + s.width - 2 * sp, t + s.height - 2 * sp)))
+            s.fullThick = s.width - 2 * sp
+            s.edge = 0
         }
+        mixer = box
         val mlp = WindowManager.LayoutParams()
         mlp.width = wpx
         mlp.height = hpx
@@ -463,7 +428,7 @@ class VolumeUi(private val ctx: Context) {
         }
         box.alpha = 0f
         box.scaleX = 0.9f; box.scaleY = 0.9f
-        if (!addWin(box, mlp)) { dismissBlur(mixerBlur); mixerBlur = null; mixer = null; return }
+        if (!addWin(box, mlp)) { mixer = null; return }
         box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
         cols.forEachIndexed { i, col ->
             col.alpha = 0f
@@ -473,23 +438,20 @@ class VolumeUi(private val ctx: Context) {
         }
         mixerOpen = true
         handler.postDelayed(closeMixer, 7000)
+        startCapture()
     }
 
     private fun closeMixerNow() {
         handler.removeCallbacks(closeMixer)
         if (mixerOpen) {
             val b = mixer
-            val mb = mixerBlur
             mixer = null
-            mixerBlur = null
             mixerOpen = false
+            mixerSl.clear()
             if (b != null) {
                 b.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(160).withEndAction {
                     try { wm.removeView(b) } catch (e: Throwable) {}
-                    dismissBlur(mb)
                 }.start()
-            } else {
-                dismissBlur(mb)
             }
             handler.postDelayed(hide, cfg.sec * 1000L)
         }

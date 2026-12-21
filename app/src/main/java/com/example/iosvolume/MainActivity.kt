@@ -1,11 +1,12 @@
 package com.example.iosvolume
 
 import android.app.Activity
-import android.app.DownloadManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.*
@@ -23,7 +24,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.*
 import org.json.JSONObject
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -34,12 +34,13 @@ class MainActivity : Activity() {
     private lateinit var box: FrameLayout
     private lateinit var result: TextView
     private lateinit var dlBtn: Button
+    private lateinit var pb: ProgressBar
     private lateinit var pages: List<LinearLayout>
     private lateinit var tabs: List<VIcon>
     private var previewLevel = 60
     private var apkUrl: String? = null
-    private var dlId = -1L
     private var grantTried = false
+    private val installAction = "com.example.iosvolume.INSTALL_RESULT"
     private val dp get() = resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
     private val relBase = "https://github.com/txtopiclo4k-beep/Iosvolumebar-releases/releases"
@@ -57,15 +58,24 @@ class MainActivity : Activity() {
         setStroke(1, Color.rgb(96, 96, 104))
     }
 
-    private val receiver = object : BroadcastReceiver() {
+    private val installRx = object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
         override fun onReceive(c: Context?, i: Intent?) {
-            val got = i?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) ?: -1L
-            if (got != dlId) return
-            val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-            val uri = dm.getUriForDownloadedFile(got)
-            if (uri == null) { result.text = "Не удалось скачать файл"; return }
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (i == null) return
+            when (i.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    val next = i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    if (next != null) {
+                        next.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(next)
+                    }
+                }
+                PackageInstaller.STATUS_SUCCESS -> { result.text = "Установлено"; dlBtn.isEnabled = true }
+                else -> {
+                    result.text = "Установка не удалась: " + (i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "код " + i.getIntExtra(PackageInstaller.EXTRA_STATUS, -1))
+                    dlBtn.isEnabled = true
+                }
+            }
         }
     }
 
@@ -89,7 +99,7 @@ class MainActivity : Activity() {
         setOnClickListener { f() }
     }
 
-    private fun styleSeek(sb: SeekBar) {
+    private fun trackDrawable(): LayerDrawable {
         val bg = GradientDrawable().apply { cornerRadius = px(3).toFloat(); setColor(Color.rgb(48, 48, 54)); setSize(1, px(6)) }
         val fg = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(70, 70, 76), Color.WHITE))
             .apply { cornerRadius = px(3).toFloat(); setSize(1, px(6)) }
@@ -97,7 +107,11 @@ class MainActivity : Activity() {
         val ld = LayerDrawable(arrayOf<Drawable>(bg, clip))
         ld.setId(0, android.R.id.background)
         ld.setId(1, android.R.id.progress)
-        sb.progressDrawable = ld
+        return ld
+    }
+
+    private fun styleSeek(sb: SeekBar) {
+        sb.progressDrawable = trackDrawable()
         val th = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.WHITE, Color.rgb(110, 110, 118)))
         th.shape = GradientDrawable.OVAL
         th.setSize(px(22), px(22))
@@ -150,12 +164,6 @@ class MainActivity : Activity() {
         } catch (e: Throwable) { false }
     }
 
-    private fun blurEnabledNow(): Boolean {
-        return Build.VERSION.SDK_INT >= 31 && try {
-            (getSystemService(WINDOW_SERVICE) as WindowManager).isCrossWindowBlurEnabled
-        } catch (e: Exception) { false }
-    }
-
     private fun gl(key: String): String? = try { Settings.Global.getString(contentResolver, key) } catch (e: Throwable) { null }
 
     private fun sysUiAlive(): Boolean {
@@ -200,33 +208,15 @@ class MainActivity : Activity() {
         plaque.removeAllViews()
         val m = moduleActive()
         val s = sysUiAlive()
-        val b = blurEnabledNow()
+        val d = getSharedPreferences("state", MODE_PRIVATE).getString("diag", null) ?: gl("iosvol_diag")
+        val cap = d != null && d.contains("захват экрана работает:")
         plaque.addView(row(m, "Модуль LSPosed включён для этого приложения"))
         plaque.addView(row(s, "Модуль работает в SystemUI"))
-        plaque.addView(row(b, "Блюр окон доступен"))
+        plaque.addView(row(cap, "Блюр рисуется в SystemUI (захват экрана)"))
         plaque.addView(row(hasSecure(), "Настройки передаются в SystemUI (нужен root)"))
-        if (!m) plaque.addView(txt("В LSPosed включите модуль «iOS Volume» и отметьте в области действия «Система» (com.android.systemui) и это приложение, потом перезапустите SystemUI из «Диагностики».", 12f))
-        else if (!s) plaque.addView(txt("Откройте «Диагностика» и нажмите «Перезапустить SystemUI».", 12f))
-        val d = getSharedPreferences("state", MODE_PRIVATE).getString("diag", null) ?: gl("iosvol_diag")
+        if (!m) plaque.addView(txt("В LSPosed включите модуль «iOS Volume» и отметьте в области действия «Система» (com.android.systemui) и это приложение, потом перезапустите SystemUI.", 12f))
+        else if (!s) plaque.addView(txt("Перезапустите SystemUI (кнопка в «Диагностике»). Если не помогает — пришлите текст диагностики.", 12f))
         diagView.text = d ?: "Диагностики пока нет: SystemUI ещё не отвечал. Версия сборки ${currentCode()}."
-    }
-
-    private fun confirmRoot() {
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Перезапуск графики")
-            .setMessage("Нужен root. Будет включена поддержка блюра в композиторе и перезапущен SurfaceFlinger: экран моргнёт, интерфейс на несколько секунд перезагрузится. Настройка слетит после перезагрузки телефона. Продолжить?")
-            .setPositiveButton("Да") { _, _ -> runRoot() }
-            .setNegativeButton("Отмена", null)
-            .show()
-    }
-
-    private fun runRoot() {
-        Thread {
-            try {
-                val cmd = "resetprop ro.surface_flinger.supports_background_blur 1; resetprop ro.sf.blurs_are_expensive 0; resetprop persist.sys.sf.disable_blurs 0; setprop ctl.restart surfaceflinger"
-                Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor()
-            } catch (e: Exception) {}
-        }.start()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -289,8 +279,7 @@ class MainActivity : Activity() {
             isChecked = Cfg.get(context, "hide", 1) == 1
             setOnCheckedChangeListener { _, b -> Cfg.put(context, "hide", if (b) 1 else 0) }
         })
-        c1.addView(txt("Блюр применяется из SystemUI к окну панели и его углам, на весь экран он не распространяется. Если в плашке стоит крестик у «Блюр окон», включите «Разрешить размытие на уровне окон» в меню разработчика или нажмите кнопку ниже.", 13f))
-        c1.addView(btn("Включить системный блюр (root)") { confirmRoot() })
+        c1.addView(txt("Блюр рисует сам SystemUI: он делает снимок экрана рядом с панелью (без самой панели, чтобы фон не светлел) и размывает его каждый кадр.", 13f))
         p1.addView(c1)
 
         val p2 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -309,6 +298,12 @@ class MainActivity : Activity() {
         c3.addView(btn("Проверить обновления") { checkUpdate() })
         result = txt("", 14f)
         c3.addView(result)
+        pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressDrawable = trackDrawable()
+            visibility = View.GONE
+        }
+        c3.addView(pb, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(8)).apply { setMargins(0, px(4), 0, px(8)) })
         dlBtn = btn("Скачать и установить") { downloadUpdate() }
         dlBtn.visibility = View.GONE
         c3.addView(dlBtn)
@@ -340,18 +335,19 @@ class MainActivity : Activity() {
         setContentView(frame)
         box.post { refreshPreview() }
 
-        val f = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_EXPORTED) else registerReceiver(receiver, f)
+        val f = IntentFilter(installAction)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(installRx, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(installRx, f)
     }
 
     override fun onDestroy() {
-        try { unregisterReceiver(receiver) } catch (e: Exception) {}
+        try { unregisterReceiver(installRx) } catch (e: Exception) {}
         super.onDestroy()
     }
 
     private fun checkUpdate() {
         result.text = "Проверяю…"
         dlBtn.visibility = View.GONE
+        pb.visibility = View.GONE
         Thread {
             var tag: String? = null
             var url: String? = null
@@ -418,14 +414,56 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             return
         }
-        File(getExternalFilesDir(null), "update.apk").delete()
-        val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-        val req = DownloadManager.Request(Uri.parse(url))
-            .setTitle("iOS Volume")
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalFilesDir(this, null, "update.apk")
-        dlId = dm.enqueue(req)
-        result.text = "Скачиваю… после загрузки откроется установка"
+        dlBtn.isEnabled = false
+        pb.visibility = View.VISIBLE
+        pb.progress = 0
+        result.text = "Скачиваю… 0%"
+        Thread {
+            try {
+                val c = URL(url).openConnection() as HttpURLConnection
+                c.setRequestProperty("User-Agent", "iOSVolume")
+                c.connectTimeout = 15000
+                c.readTimeout = 30000
+                c.instanceFollowRedirects = true
+                val code = c.responseCode
+                if (code != 200) throw Exception("HTTP $code")
+                val total = c.contentLengthLong
+                val pi = packageManager.packageInstaller
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                if (total > 0) params.setSize(total)
+                val id = pi.createSession(params)
+                val session = pi.openSession(id)
+                var done = 0L
+                var lastUi = 0L
+                c.inputStream.use { inp ->
+                    session.openWrite("iosvolume.apk", 0, if (total > 0) total else -1).use { out ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastUi > 100) {
+                                lastUi = now
+                                val p = if (total > 0) (done * 100 / total).toInt() else 0
+                                val mb = String.format("%.1f", done / 1048576.0)
+                                runOnUiThread { pb.progress = p; result.text = "Скачиваю… $p% ($mb МБ)" }
+                            }
+                        }
+                        session.fsync(out)
+                    }
+                }
+                runOnUiThread { pb.progress = 100; result.text = "Скачано, устанавливаю…" }
+                val intent = Intent(installAction).setPackage(packageName)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val pend = PendingIntent.getBroadcast(this, id, intent, flags)
+                session.commit(pend.intentSender)
+                session.close()
+            } catch (e: Exception) {
+                runOnUiThread { result.text = "Ошибка загрузки: ${e.javaClass.simpleName}: ${e.message}"; dlBtn.isEnabled = true }
+            }
+        }.start()
     }
 
     private fun sample(w: Int, h: Int): Bitmap {
