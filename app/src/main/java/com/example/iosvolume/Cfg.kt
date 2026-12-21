@@ -5,13 +5,13 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 
 object Cfg {
-    class S(val style: Int, val pos: Int, val size: Int, val blur: Int, val sec: Int, val off: Int)
+    class S(val style: Int, val pos: Int, val size: Int, val blur: Int, val sec: Int, val off: Int, val plen: Int, val msc: Int)
 
     private fun p(c: Context) = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
 
     fun load(c: Context): S {
         val x = p(c)
-        return S(x.getInt("style", 0), x.getInt("pos", 2), x.getInt("size", 100), x.getInt("blur", 10), x.getInt("sec", 2), x.getInt("off", 50))
+        return S(x.getInt("style", 0), x.getInt("pos", 2), x.getInt("size", 100), x.getInt("blur", 10), x.getInt("sec", 2), x.getInt("off", 50), x.getInt("plen", 100), x.getInt("msc", 100))
     }
 
     fun get(c: Context, key: String, def: Int) = p(c).getInt(key, def)

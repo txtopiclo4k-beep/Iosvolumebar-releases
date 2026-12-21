@@ -137,21 +137,23 @@ class MainActivity : Activity() {
         c0.addView(txt("Где показывать панель", 16f, true))
         c0.addView(group("pos", 200, listOf("Слева", "Сверху", "Справа", "Снизу"), 2))
         c0.addView(seek("off", "Смещение вдоль края", 0, 100, 50, "%"))
-        c0.addView(seek("size", "Размер", 60, 150, 100, "%"))
+        c0.addView(seek("size", "Толщина панели", 50, 180, 100, "%"))
+        c0.addView(seek("plen", "Длина панели", 50, 200, 100, "%"))
         p0.addView(c0)
 
         val p1 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val c1 = card()
-        c1.addView(txt("Стиль панели", 16f, true))
+        c1.addView(txt("Стиль панели и меню", 16f, true))
         c1.addView(group("style", 100, listOf("Liquid Glass", "Обычный блюр", "Без блюра"), 0))
         c1.addView(seek("blur", "Сила блюра", 1, 25, 10, ""))
-        c1.addView(seek("sec", "Время показа", 1, 6, 2, " с"))
+        c1.addView(seek("sec", "Время показа", 1, 8, 3, " с"))
         p1.addView(c1)
 
         val p2 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val c2 = card()
         c2.addView(txt("Меню громкости", 16f, true))
-        c2.addView(txt("Нажмите на панель громкости — откроется меню с ползунками: музыка и видео, звонок, уведомления, будильник, разговор, система.", 14f))
+        c2.addView(txt("Удерживайте панель громкости пальцем — откроется меню. Каждый ползунок — такая же стеклянная капсула, как панель: музыка и видео, звонок, уведомления, будильник, разговор, система. Закрыть можно касанием вне меню.", 14f))
+        c2.addView(seek("msc", "Размер меню", 70, 160, 100, "%"))
         c2.addView(txt("Для звонка и уведомлений Android может требовать доступ к режиму «Не беспокоить».", 13f))
         c2.addView(btn("Открыть доступ «Не беспокоить»") { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) })
         c2.addView(txt("Громкость отдельных приложений Android без системных прав менять не даёт, поэтому здесь её нет.", 13f))
@@ -264,7 +266,7 @@ class MainActivity : Activity() {
         val vertical = cfg.pos == 0 || cfg.pos == 2
         val thick = (64 * dp * cfg.size / 100f).toInt()
         val thinT = (12 * dp).toInt()
-        val len = minOf((190 * dp * cfg.size / 100f).toInt(), ((if (vertical) bh else bw) * 0.8f).toInt())
+        val len = minOf((190 * dp * cfg.plen / 100f).toInt(), ((if (vertical) bh else bw) * 0.9f).toInt())
         val m = px(10)
         fun add(t: Int, margin: Int, expand: Float) {
             val r = Cfg.rect(cfg.pos, bw, bh, t, len, margin, cfg.off)

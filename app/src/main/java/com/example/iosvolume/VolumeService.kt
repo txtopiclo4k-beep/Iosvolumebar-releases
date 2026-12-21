@@ -6,8 +6,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -16,13 +15,14 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 
 class VolumeService : AccessibilityService() {
@@ -31,7 +31,7 @@ class VolumeService : AccessibilityService() {
     private lateinit var panel: GlassPanelView
     private lateinit var lp: WindowManager.LayoutParams
     private val handler = Handler(Looper.getMainLooper())
-    private var cfg = Cfg.S(0, 2, 100, 10, 2, 50)
+    private var cfg = Cfg.S(0, 2, 100, 10, 2, 50, 100, 100)
     private var attached = false
     private var collapsed = false
     private var pending = false
@@ -39,10 +39,13 @@ class VolumeService : AccessibilityService() {
     private var attachTime = 0L
     private var lastShot = 0L
     private var lastBackdrop: Bitmap? = null
+    private var lastFull: Bitmap? = null
     private var anim: ValueAnimator? = null
     private var heldCode = 0
     private var repeats = 0
-    private var mixer: LinearLayout? = null
+    private var curVol = -1
+    private var curStream = -1
+    private var mixer: GlassBox? = null
     private var mixerOpen = false
     private val dens get() = resources.displayMetrics.density
     private val vertical get() = cfg.pos == 0 || cfg.pos == 2
@@ -55,7 +58,7 @@ class VolumeService : AccessibilityService() {
             if (heldCode == 0) return
             repeats++
             val moved = step(heldCode, false)
-            if (moved && repeats < 45) handler.postDelayed(this, 110) else heldCode = 0
+            if (moved && repeats < 60) handler.postDelayed(this, 100) else heldCode = 0
         }
     }
 
@@ -63,8 +66,8 @@ class VolumeService : AccessibilityService() {
     private fun screenH() = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds.height() else resources.displayMetrics.heightPixels
     private fun margin() = ((if (vertical) 10 else 28) * dens).toInt()
     private fun length(sw: Int, sh: Int): Int {
-        val base = (190 * dens * cfg.size / 100f).toInt()
-        val lim = ((if (vertical) sh else sw) * 0.62f).toInt()
+        val base = (190 * dens * cfg.plen / 100f).toInt()
+        val lim = ((if (vertical) sh else sw) * 0.9f).toInt()
         return minOf(base, lim)
     }
 
@@ -72,7 +75,18 @@ class VolumeService : AccessibilityService() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         am = getSystemService(AUDIO_SERVICE) as AudioManager
         panel = GlassPanelView(this)
-        panel.setOnClickListener { openMixer() }
+        panel.setOnLongClickListener { openMixer(); true }
+        panel.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    handler.removeCallbacks(hide)
+                    if (collapsed && !mixerOpen) { collapsed = false; animateThick(thick) }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    if (!mixerOpen) { handler.removeCallbacks(hide); handler.postDelayed(hide, cfg.sec * 1000L + 1500L) }
+            }
+            false
+        }
         lp = WindowManager.LayoutParams(
             100, 100,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -114,6 +128,7 @@ class VolumeService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        lastFull = null
         if (attached) {
             panel.backdrop = null
             applyLayout(false)
@@ -129,9 +144,9 @@ class VolumeService : AccessibilityService() {
             if (event.repeatCount == 0) {
                 handler.removeCallbacks(repeatRun)
                 repeats = 0
-                val moved = step(code, true)
                 heldCode = code
-                if (moved) handler.postDelayed(repeatRun, 380) else heldCode = 0
+                step(code, true)
+                handler.postDelayed(repeatRun, 350)
             }
         } else if (event.action == KeyEvent.ACTION_UP && heldCode == code) {
             heldCode = 0
@@ -143,16 +158,24 @@ class VolumeService : AccessibilityService() {
     private fun step(code: Int, newPress: Boolean): Boolean {
         val stream = if (am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION)
             AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
-        val before = am.getStreamVolume(stream)
-        am.adjustStreamVolume(
-            stream,
-            if (code == KeyEvent.KEYCODE_VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
-            0
-        )
-        val after = am.getStreamVolume(stream)
+        if (newPress || stream != curStream || curVol < 0) {
+            curVol = am.getStreamVolume(stream)
+            curStream = stream
+        }
         val max = am.getStreamMaxVolume(stream).coerceAtLeast(1)
-        show(after.toFloat() / max, after == before, newPress)
-        return after != before
+        val min = if (Build.VERSION.SDK_INT >= 28) am.getStreamMinVolume(stream) else 0
+        val target = (curVol + (if (code == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1)).coerceIn(min, max)
+        val moved = target != curVol
+        if (moved) {
+            try {
+                am.setStreamVolume(stream, target, 0)
+            } catch (e: SecurityException) {
+                am.adjustStreamVolume(stream, if (code == KeyEvent.KEYCODE_VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, 0)
+            }
+            curVol = target
+        }
+        show(target.toFloat() / max, !moved, newPress)
+        return moved
     }
 
     private fun show(level: Float, atLimit: Boolean, newPress: Boolean) {
@@ -219,6 +242,7 @@ class VolumeService : AccessibilityService() {
                         val full = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
                         hb.close()
                         if (full != null) {
+                            lastFull = full
                             val len = length(full.width, full.height)
                             val r = Cfg.rect(cfg.pos, full.width, full.height, thick, len, margin(), cfg.off)
                             val crop = Cfg.crop(full, r)
@@ -265,26 +289,10 @@ class VolumeService : AccessibilityService() {
         if (mixerOpen) return
         handler.removeCallbacks(hide)
         val d = dens
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding((18 * d).toInt(), (14 * d).toInt(), (18 * d).toInt(), (14 * d).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 26 * d
-                setColor(Color.argb(240, 28, 28, 32))
-                setStroke((1 * d).toInt(), Color.argb(90, 255, 255, 255))
-            }
-        }
-        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        head.addView(TextView(this).apply {
-            text = "Громкость"; setTextColor(Color.WHITE); textSize = 17f
-            setTypeface(typeface, Typeface.BOLD)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        head.addView(TextView(this).apply {
-            text = "✕"; setTextColor(Color.WHITE); textSize = 20f
-            setPadding((12 * d).toInt(), 0, (4 * d).toInt(), 0)
-            setOnClickListener { closeMixerNow() }
-        })
-        root.addView(head)
+        val sc = cfg.msc / 100f
+        val box = GlassBox(this)
+        box.mode = cfg.style
+        box.setPadding((18 * d * sc).toInt(), (14 * d * sc).toInt(), (18 * d * sc).toInt(), (16 * d * sc).toInt())
         val rows = listOf(
             "Музыка и видео" to AudioManager.STREAM_MUSIC,
             "Звонок" to AudioManager.STREAM_RING,
@@ -294,41 +302,58 @@ class VolumeService : AccessibilityService() {
             "Система" to AudioManager.STREAM_SYSTEM
         )
         for ((name, stream) in rows) {
-            root.addView(TextView(this).apply {
-                text = name; setTextColor(Color.argb(200, 255, 255, 255)); textSize = 13f
-                setPadding(0, (10 * d).toInt(), 0, 0)
+            box.addView(TextView(this).apply {
+                text = name; setTextColor(Color.WHITE); textSize = 13f * sc
+                setShadowLayer(3f, 0f, 1f, Color.argb(120, 0, 0, 0))
+                setPadding((6 * d).toInt(), (10 * d * sc).toInt(), 0, (4 * d).toInt())
             })
-            root.addView(SeekBar(this).apply {
-                max = am.getStreamMaxVolume(stream)
-                progress = am.getStreamVolume(stream)
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                        if (!fromUser) return
-                        try { am.setStreamVolume(stream, p, 0) } catch (e: SecurityException) {}
-                        handler.removeCallbacks(closeMixer)
-                        handler.postDelayed(closeMixer, 7000)
-                    }
-                    override fun onStartTrackingTouch(s: SeekBar?) {}
-                    override fun onStopTrackingTouch(s: SeekBar?) {}
-                })
-            })
+            val mx = am.getStreamMaxVolume(stream).coerceAtLeast(1)
+            box.addView(GlassPanelView(this).apply {
+                mode = cfg.style
+                vertical = false
+                expand = 1f
+                setLevel(am.getStreamVolume(stream).toFloat() / mx, false)
+                onLevel = { v ->
+                    try { am.setStreamVolume(stream, Math.round(v * mx), 0) } catch (e: SecurityException) {}
+                    handler.removeCallbacks(closeMixer)
+                    handler.postDelayed(closeMixer, 7000)
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (46 * d * sc).toInt()))
         }
-        val sw = screenW()
+        val sw = screenW(); val sh = screenH()
+        val wpx = minOf(300 * d * sc, sw * 0.92f).toInt()
+        box.measure(View.MeasureSpec.makeMeasureSpec(wpx, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val hpx = box.measuredHeight
+        val gap = (margin() + thick + 8 * d).toInt()
+        val left: Int; val top: Int
+        when (cfg.pos) {
+            0 -> { left = gap; top = (sh - hpx) / 2 }
+            2 -> { left = sw - gap - wpx; top = (sh - hpx) / 2 }
+            1 -> { left = (sw - wpx) / 2; top = gap }
+            else -> { left = (sw - wpx) / 2; top = sh - gap - hpx }
+        }
+        val full = lastFull
+        if (full != null && cfg.style != 2) {
+            val crop = Cfg.crop(full, Rect(left, top, left + wpx, top + hpx))
+            if (crop != null) box.backdrop = Blur.make(crop, cfg.blur)
+        }
         val mlp = WindowManager.LayoutParams(
-            minOf(300 * d, sw * 0.9f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT,
+            wpx, hpx,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT
         )
-        val gap = (margin() + thick + 8 * d).toInt()
-        when (cfg.pos) {
-            0 -> { mlp.gravity = Gravity.START or Gravity.CENTER_VERTICAL; mlp.x = gap }
-            2 -> { mlp.gravity = Gravity.END or Gravity.CENTER_VERTICAL; mlp.x = gap }
-            1 -> { mlp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; mlp.y = gap }
-            else -> { mlp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; mlp.y = gap }
+        mlp.gravity = Gravity.TOP or Gravity.START
+        mlp.x = left; mlp.y = top
+        box.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_OUTSIDE) closeMixerNow()
+            false
         }
-        mixer = root
-        wm.addView(root, mlp)
+        mixer = box
+        box.alpha = 0f
+        wm.addView(box, mlp)
+        box.animate().alpha(1f).setDuration(180).start()
         mixerOpen = true
         handler.postDelayed(closeMixer, 7000)
     }

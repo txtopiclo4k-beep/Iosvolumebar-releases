@@ -3,8 +3,36 @@ package com.example.iosvolume
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
+import android.os.Build
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import android.widget.LinearLayout
+
+const val AGSL_GLASS = """
+uniform shader img;
+uniform float2 size;
+uniform float sat;
+half4 main(float2 c) {
+    float2 hs = size * 0.5;
+    float r = min(hs.x, hs.y);
+    float2 k = float2(max(hs.x - r, 0.0), max(hs.y - r, 0.0));
+    float2 p = c - hs;
+    float2 n = p - clamp(p, -k, k);
+    float len = length(n);
+    float d = len - r;
+    float2 dir = n / max(len, 0.0001);
+    float edge = clamp(-d / (r * 0.85), 0.0, 1.0);
+    float bend = (1.0 - edge) * (1.0 - edge);
+    float2 uv = c - dir * bend * r * 0.6;
+    half4 col = img.eval(uv);
+    float g = dot(col.rgb, half3(0.299, 0.587, 0.114));
+    col.rgb = mix(half3(g), col.rgb, half(sat));
+    col.rgb += half3(0.10) + half3(bend * 0.22);
+    col.a = 1.0;
+    return col;
+}
+"""
 
 class GlassPanelView(context: Context) : View(context) {
     private val d = resources.displayMetrics.density
@@ -13,6 +41,7 @@ class GlassPanelView(context: Context) : View(context) {
     var edge = 2
     var fullThick = 0
     var backdrop: Bitmap? = null
+    var onLevel: ((Float) -> Unit)? = null
     var expand = 1f
         set(v) { field = v; invalidate() }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -22,6 +51,8 @@ class GlassPanelView(context: Context) : View(context) {
     private var anim: ValueAnimator? = null
     private var hi: Shader? = null
     private var rim: Shader? = null
+    private var sh: RuntimeShader? = null
+    private var shBad = false
 
     fun setLevel(target: Float, animate: Boolean = true) {
         anim?.cancel()
@@ -47,6 +78,18 @@ class GlassPanelView(context: Context) : View(context) {
         }
     }
 
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (onLevel == null) return super.onTouchEvent(e)
+        parent?.requestDisallowInterceptTouchEvent(true)
+        val f = if (vertical) 1f - e.y / height else e.x / width
+        val v = f.coerceIn(0f, 1f)
+        anim?.cancel()
+        level = v
+        invalidate()
+        onLevel?.invoke(v)
+        return true
+    }
+
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         val r = minOf(w, h) / 2f
         clip.reset()
@@ -69,14 +112,35 @@ class GlassPanelView(context: Context) : View(context) {
                 val t = if (edge == 3) h - ft else 0f
                 RectF(0f, t, w, t + ft)
             }
-            val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.8f else 1.25f) }
-            bp.colorFilter = ColorMatrixColorFilter(cm)
-            c.save(); c.clipPath(clip)
-            c.drawBitmap(bmp, null, dest, bp)
-            c.restore()
+            var drawn = false
+            if (mode == 0 && Build.VERSION.SDK_INT >= 33 && !shBad) {
+                try {
+                    val bs = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                    val m = Matrix()
+                    m.setRectToRect(RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()), dest, Matrix.ScaleToFit.FILL)
+                    bs.setLocalMatrix(m)
+                    val rs = sh ?: RuntimeShader(AGSL_GLASS).also { sh = it }
+                    rs.setInputShader("img", bs)
+                    rs.setFloatUniform("size", w, h)
+                    rs.setFloatUniform("sat", 1.8f)
+                    p.shader = rs
+                    c.drawRoundRect(0f, 0f, w, h, r, r, p)
+                    p.shader = null
+                    drawn = true
+                } catch (e: Throwable) {
+                    shBad = true; sh = null; p.shader = null
+                }
+            }
+            if (!drawn) {
+                val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.8f else 1.25f) }
+                bp.colorFilter = ColorMatrixColorFilter(cm)
+                c.save(); c.clipPath(clip)
+                c.drawBitmap(bmp, null, dest, bp)
+                c.restore()
+            }
         }
         p.color = when (mode) {
-            0 -> Color.argb(if (bmp != null) 38 else 70, 255, 255, 255)
+            0 -> Color.argb(if (bmp != null) 30 else 70, 255, 255, 255)
             1 -> Color.argb(if (bmp != null) 60 else 110, 255, 255, 255)
             else -> Color.argb(235, 44, 44, 48)
         }
@@ -135,5 +199,48 @@ class GlassPanelView(context: Context) : View(context) {
             }
         }
         p.style = Paint.Style.FILL
+    }
+}
+
+class GlassBox(context: Context) : LinearLayout(context) {
+    private val d = resources.displayMetrics.density
+    var backdrop: Bitmap? = null
+    var mode = 0
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clip = Path()
+
+    init {
+        orientation = VERTICAL
+        setWillNotDraw(false)
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat(); val r = 28 * d
+        clip.reset()
+        clip.addRoundRect(0f, 0f, w, h, r, r, Path.Direction.CW)
+        val bmp = backdrop
+        c.save(); c.clipPath(clip)
+        if (bmp != null && mode != 2) {
+            val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.7f else 1.2f) }
+            p.colorFilter = ColorMatrixColorFilter(cm)
+            c.drawBitmap(bmp, null, RectF(0f, 0f, w, h), p)
+            p.colorFilter = null
+        }
+        p.style = Paint.Style.FILL
+        p.color = when (mode) {
+            2 -> Color.argb(240, 36, 36, 40)
+            else -> if (bmp != null) Color.argb(if (mode == 0) 70 else 90, 20, 20, 28) else Color.argb(200, 40, 40, 46)
+        }
+        c.drawRect(0f, 0f, w, h, p)
+        if (mode == 0) {
+            p.shader = LinearGradient(0f, 0f, 0f, h * 0.4f, Color.argb(90, 255, 255, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, w, h, p)
+            p.shader = null
+        }
+        c.restore()
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 1.5f * d
+        p.color = Color.argb(if (mode == 0) 190 else 100, 255, 255, 255)
+        c.drawRoundRect(0.75f * d, 0.75f * d, w - 0.75f * d, h - 0.75f * d, r, r, p)
     }
 }
