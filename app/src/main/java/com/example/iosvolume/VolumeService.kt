@@ -32,7 +32,7 @@ class VolumeService : AccessibilityService() {
     private lateinit var lp: WindowManager.LayoutParams
     private val handler = Handler(Looper.getMainLooper())
     private var cfg = Cfg.S(0, 2, 100, 10, 2, 50, 100, 100)
-    private var live = true
+    private var live = false
     private var attached = false
     private var collapsed = false
     private var pending = false
@@ -192,7 +192,7 @@ class VolumeService : AccessibilityService() {
         if (pending) { pendingLevel = level; return }
         if (!attached) {
             cfg = Cfg.load(this)
-            live = Cfg.get(this, "live", 1) == 1
+            live = Cfg.get(this, "live", 0) == 1
             if (cfg.style != 2 && Build.VERSION.SDK_INT >= 30) {
                 pending = true
                 pendingLevel = level
@@ -357,7 +357,7 @@ class VolumeService : AccessibilityService() {
         val sc = cfg.msc / 100f
         val box = GlassBox(this)
         box.mode = cfg.style
-        val bp = (14 * d * sc).toInt()
+        val bp = (12 * d * sc).toInt()
         box.setPadding(bp, bp, bp, (10 * d * sc).toInt())
         val items = listOf(
             Triple("🎵", "Медиа", AudioManager.STREAM_MUSIC),
@@ -367,8 +367,11 @@ class VolumeService : AccessibilityService() {
             Triple("📞", "Разговор", AudioManager.STREAM_VOICE_CALL),
             Triple("⚙️", "Система", AudioManager.STREAM_SYSTEM)
         )
+        val sw = screenW(); val sh = screenH()
+        val maxW = (sw * 0.96f).toInt()
+        val colW = minOf((58 * d * sc).toInt(), (maxW - 2 * bp) / 6)
+        val sliderW = minOf((40 * d * sc).toInt(), colW - 4)
         val sliders = ArrayList<Pair<GlassPanelView, LinearLayout>>()
-        val colW = (50 * d * sc).toInt()
         for ((icon, name, stream) in items) {
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
             val mx = am.getStreamMaxVolume(stream).coerceAtLeast(1)
@@ -383,21 +386,20 @@ class VolumeService : AccessibilityService() {
                     handler.postDelayed(closeMixer, 7000)
                 }
             }
-            col.addView(s, LinearLayout.LayoutParams((34 * d * sc).toInt(), (112 * d * sc).toInt()))
+            col.addView(s, LinearLayout.LayoutParams(sliderW, (150 * d * sc).toInt()))
             col.addView(TextView(this).apply {
-                text = icon; textSize = 16f * sc; gravity = Gravity.CENTER
+                text = icon; textSize = 20f * sc; gravity = Gravity.CENTER
                 setPadding(0, (6 * d).toInt(), 0, 0)
             })
             col.addView(TextView(this).apply {
-                text = name; textSize = 10f * sc; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                text = name; textSize = 11f * sc; setTextColor(Color.WHITE); gravity = Gravity.CENTER
                 setSingleLine(true)
                 setShadowLayer(3f, 0f, 1f, Color.argb(140, 0, 0, 0))
             })
             box.addView(col, LinearLayout.LayoutParams(colW, ViewGroup.LayoutParams.WRAP_CONTENT))
             sliders.add(Pair(s, col))
         }
-        val sw = screenW(); val sh = screenH()
-        val wpx = minOf(colW * 6 + bp * 2, (sw * 0.96f).toInt())
+        val wpx = colW * 6 + bp * 2
         box.measure(View.MeasureSpec.makeMeasureSpec(wpx, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         val hpx = box.measuredHeight
         box.layout(0, 0, wpx, hpx)
@@ -405,7 +407,7 @@ class VolumeService : AccessibilityService() {
         val left: Int; val top: Int
         when (cfg.pos) {
             0 -> { left = gap; top = (sh - hpx) / 2 }
-            2 -> { left = sw - gap - wpx; top = (sh - hpx) / 2 }
+            2 -> { left = (sw - gap - wpx).coerceAtLeast(0); top = (sh - hpx) / 2 }
             1 -> { left = (sw - wpx) / 2; top = gap }
             else -> { left = (sw - wpx) / 2; top = sh - gap - hpx }
         }

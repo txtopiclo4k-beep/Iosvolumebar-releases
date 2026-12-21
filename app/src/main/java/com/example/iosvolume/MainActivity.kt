@@ -148,8 +148,8 @@ class MainActivity : Activity() {
         c1.addView(seek("blur", "Сила блюра", 1, 25, 10, ""))
         c1.addView(seek("sec", "Время показа", 1, 8, 3, " с"))
         c1.addView(CheckBox(this).apply {
-            text = "Живой блюр: фон панели обновляется пока она на экране (до 3 раз в секунду)"
-            isChecked = Cfg.get(context, "live", 1) == 1
+            text = "Живой блюр (экспериментально): Android захватывает в скриншот саму панель, поэтому она может светлеть"
+            isChecked = Cfg.get(context, "live", 0) == 1
             setOnCheckedChangeListener { _, b -> Cfg.put(context, "live", if (b) 1 else 0) }
         })
         p1.addView(c1)
@@ -158,7 +158,7 @@ class MainActivity : Activity() {
         val c2 = card()
         c2.addView(txt("Меню громкости", 16f, true))
         c2.addView(txt("Удерживайте панель громкости пальцем — откроется меню из вертикальных стеклянных ползунков. Под каждым — иконка и подпись: медиа, звонок, уведомления, будильник, разговор, система. Закрыть можно касанием вне меню.", 14f))
-        c2.addView(seek("msc", "Размер меню", 60, 140, 90, "%"))
+        c2.addView(seek("msc", "Размер меню", 70, 160, 100, "%"))
         c2.addView(txt("Для звонка и уведомлений Android может требовать доступ к режиму «Не беспокоить».", 13f))
         c2.addView(btn("Открыть доступ «Не беспокоить»") { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) })
         c2.addView(txt("Громкость отдельных приложений Android без системных прав менять не даёт, поэтому здесь её нет.", 13f))
