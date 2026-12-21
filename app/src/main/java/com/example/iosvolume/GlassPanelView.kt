@@ -28,7 +28,7 @@ class GlassPanelView(context: Context) : View(context) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val clip = Path()
-    private val glass = LiquidGlass()
+    private val lens = Lens()
     private var level = 0f
     private var anim: ValueAnimator? = null
     private var wob: ValueAnimator? = null
@@ -130,23 +130,21 @@ class GlassPanelView(context: Context) : View(context) {
                 val t = if (edge == 3) h - ft else 0f
                 RectF(0f, t, w, t + ft)
             }
+            val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.8f else 1.25f) }
+            bp.colorFilter = ColorMatrixColorFilter(cm)
+            c.save(); c.clipPath(clip)
+            c.drawBitmap(bmp, null, dest, bp)
+            c.restore()
             if (mode == 0 && Build.VERSION.SDK_INT >= 33 && !shBad) {
                 try {
-                    glassOk = glass.refract(c, p, bmp, dest, w, h, r, d)
+                    glassOk = lens.refract(c, p, bmp, dest, w, h, r, d)
                 } catch (e: Throwable) {
                     shBad = true; glassOk = false; p.shader = null; p.colorFilter = null
                 }
             }
-            if (!glassOk) {
-                val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.8f else 1.25f) }
-                bp.colorFilter = ColorMatrixColorFilter(cm)
-                c.save(); c.clipPath(clip)
-                c.drawBitmap(bmp, null, dest, bp)
-                c.restore()
-            }
         }
         p.color = when (mode) {
-            0 -> Color.argb(if (bmp != null) (if (glassOk) 20 else 30) else if (sys) 40 else 70, 255, 255, 255)
+            0 -> Color.argb(if (bmp != null) (if (glassOk) 16 else 30) else if (sys) 40 else 70, 255, 255, 255)
             1 -> Color.argb(if (bmp != null) 60 else if (sys) 55 else 110, 255, 255, 255)
             else -> Color.argb(235, 44, 44, 48)
         }
@@ -173,7 +171,7 @@ class GlassPanelView(context: Context) : View(context) {
         p.style = Paint.Style.STROKE
         if (mode == 0) {
             if (glassOk) {
-                try { glass.highlights(c, p, w, h, r, d) } catch (e: Throwable) { shBad = true; p.shader = null }
+                try { lens.highlights(c, p, w, h, r, d) } catch (e: Throwable) { shBad = true; p.shader = null }
             } else {
                 p.strokeWidth = 1.6f * d; p.shader = rim
                 c.drawRoundRect(0.8f * d, 0.8f * d, w - 0.8f * d, h - 0.8f * d, r, r, p)
@@ -235,7 +233,7 @@ class GlassBox(context: Context) : LinearLayout(context) {
     var sys = false
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clip = Path()
-    private val glass = LiquidGlass()
+    private val lens = Lens()
     private var bad = false
 
     init {
@@ -253,22 +251,20 @@ class GlassBox(context: Context) : LinearLayout(context) {
         var glassOk = false
         c.save(); c.clipPath(clip)
         if (bmp != null && mode != 2) {
+            val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.7f else 1.2f) }
+            p.colorFilter = ColorMatrixColorFilter(cm)
+            c.drawBitmap(bmp, null, RectF(0f, 0f, w, h), p)
+            p.colorFilter = null
             if (mode == 0 && Build.VERSION.SDK_INT >= 33 && !bad) {
                 try {
-                    glassOk = glass.refract(c, p, bmp, RectF(0f, 0f, w, h), w, h, r, d)
+                    glassOk = lens.refract(c, p, bmp, RectF(0f, 0f, w, h), w, h, r, d)
                 } catch (e: Throwable) { bad = true; glassOk = false; p.shader = null; p.colorFilter = null }
-            }
-            if (!glassOk) {
-                val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.7f else 1.2f) }
-                p.colorFilter = ColorMatrixColorFilter(cm)
-                c.drawBitmap(bmp, null, RectF(0f, 0f, w, h), p)
-                p.colorFilter = null
             }
         }
         p.style = Paint.Style.FILL
         p.color = when {
             mode == 2 -> Color.argb(240, 36, 36, 40)
-            bmp != null -> Color.argb(if (mode == 0) 45 else 80, 20, 20, 28)
+            bmp != null -> Color.argb(if (mode == 0) 40 else 80, 20, 20, 28)
             sys -> Color.argb(if (mode == 0) 60 else 90, 24, 24, 30)
             else -> Color.argb(200, 40, 40, 46)
         }
@@ -281,7 +277,7 @@ class GlassBox(context: Context) : LinearLayout(context) {
         c.restore()
         p.style = Paint.Style.STROKE
         if (mode == 0 && glassOk) {
-            try { glass.highlights(c, p, w, h, r, d) } catch (e: Throwable) { bad = true; p.shader = null }
+            try { lens.highlights(c, p, w, h, r, d) } catch (e: Throwable) { bad = true; p.shader = null }
         } else {
             p.strokeWidth = 1.5f * d
             p.color = Color.argb(if (mode == 0) 190 else 100, 255, 255, 255)

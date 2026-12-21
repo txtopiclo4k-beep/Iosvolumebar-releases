@@ -21,7 +21,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
 import android.widget.*
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -400,6 +399,7 @@ class MainActivity : Activity() {
                     apkUrl = url ?: "$relBase/download/$t/iosvolume.apk"
                     result.text = "Доступна новая версия $n (у вас $cur) [$how]"
                     dlBtn.visibility = View.VISIBLE
+                    dlBtn.isEnabled = true
                 } else {
                     result.text = "Обновлений нет: на сервере $n, у вас $cur [$how, тег $t]"
                 }
@@ -408,17 +408,14 @@ class MainActivity : Activity() {
     }
 
     private fun downloadUpdate() {
-        val url = apkUrl ?: return
-        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-            result.text = "Разрешите установку из этого приложения и нажмите кнопку снова"
-            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-            return
-        }
+        val url = apkUrl
+        if (url == null) { result.text = "Сначала нажмите «Проверить обновления»"; return }
         dlBtn.isEnabled = false
         pb.visibility = View.VISIBLE
         pb.progress = 0
-        result.text = "Скачиваю… 0%"
+        result.text = "Подключаюсь…"
         Thread {
+            var session: PackageInstaller.Session? = null
             try {
                 val c = URL(url).openConnection() as HttpURLConnection
                 c.setRequestProperty("User-Agent", "iOSVolume")
@@ -432,11 +429,12 @@ class MainActivity : Activity() {
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 if (total > 0) params.setSize(total)
                 val id = pi.createSession(params)
-                val session = pi.openSession(id)
+                val s = pi.openSession(id)
+                session = s
                 var done = 0L
                 var lastUi = 0L
                 c.inputStream.use { inp ->
-                    session.openWrite("iosvolume.apk", 0, if (total > 0) total else -1).use { out ->
+                    s.openWrite("iosvolume.apk", 0, if (total > 0) total else -1).use { out ->
                         val buf = ByteArray(65536)
                         while (true) {
                             val n = inp.read(buf)
@@ -451,17 +449,22 @@ class MainActivity : Activity() {
                                 runOnUiThread { pb.progress = p; result.text = "Скачиваю… $p% ($mb МБ)" }
                             }
                         }
-                        session.fsync(out)
+                        s.fsync(out)
                     }
                 }
-                runOnUiThread { pb.progress = 100; result.text = "Скачано, устанавливаю…" }
+                runOnUiThread { pb.progress = 100; result.text = "Скачано, открываю установку…" }
                 val intent = Intent(installAction).setPackage(packageName)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
                 val pend = PendingIntent.getBroadcast(this, id, intent, flags)
-                session.commit(pend.intentSender)
-                session.close()
-            } catch (e: Exception) {
-                runOnUiThread { result.text = "Ошибка загрузки: ${e.javaClass.simpleName}: ${e.message}"; dlBtn.isEnabled = true }
+                s.commit(pend.intentSender)
+                s.close()
+            } catch (e: Throwable) {
+                try { session?.abandon() } catch (x: Throwable) {}
+                runOnUiThread {
+                    result.text = "Ошибка загрузки: ${e.javaClass.simpleName}: ${e.message}. Открываю скачивание в браузере."
+                    dlBtn.isEnabled = true
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (x: Throwable) {}
+                }
             }
         }.start()
     }
