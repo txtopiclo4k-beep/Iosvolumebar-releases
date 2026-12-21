@@ -12,31 +12,6 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 
-const val AGSL_GLASS = """
-uniform shader img;
-uniform float2 size;
-uniform float sat;
-half4 main(float2 c) {
-    float2 hs = size * 0.5;
-    float r = min(hs.x, hs.y);
-    float2 k = float2(max(hs.x - r, 0.0), max(hs.y - r, 0.0));
-    float2 p = c - hs;
-    float2 n = p - clamp(p, -k, k);
-    float len = length(n);
-    float d = len - r;
-    float2 dir = n / max(len, 0.0001);
-    float edge = clamp(-d / (r * 0.85), 0.0, 1.0);
-    float bend = (1.0 - edge) * (1.0 - edge);
-    float2 uv = c - dir * bend * r * 0.6;
-    half4 col = img.eval(uv);
-    float g = dot(col.rgb, half3(0.299, 0.587, 0.114));
-    col.rgb = mix(half3(g), col.rgb, half(sat));
-    col.rgb += half3(0.06) + half3(bend * 0.18);
-    col.a = 1.0;
-    return col;
-}
-"""
-
 class GlassPanelView(context: Context) : View(context) {
     private val d = resources.displayMetrics.density
     var mode = 0
@@ -53,12 +28,12 @@ class GlassPanelView(context: Context) : View(context) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val clip = Path()
+    private val glass = LiquidGlass()
     private var level = 0f
     private var anim: ValueAnimator? = null
     private var wob: ValueAnimator? = null
     private var hi: Shader? = null
     private var rim: Shader? = null
-    private var sh: RuntimeShader? = null
     private var shBad = false
 
     fun setLevel(target: Float, animate: Boolean = true) {
@@ -145,6 +120,7 @@ class GlassPanelView(context: Context) : View(context) {
         val lv = level.coerceIn(-0.03f, 1.03f)
         p.shader = null; p.style = Paint.Style.FILL
         val bmp = backdrop
+        var glassOk = false
         if (mode != 2 && bmp != null) {
             val ft = if (fullThick > 0) fullThick.toFloat() else thick
             val dest = if (vertical) {
@@ -154,26 +130,14 @@ class GlassPanelView(context: Context) : View(context) {
                 val t = if (edge == 3) h - ft else 0f
                 RectF(0f, t, w, t + ft)
             }
-            var drawn = false
             if (mode == 0 && Build.VERSION.SDK_INT >= 33 && !shBad) {
                 try {
-                    val bs = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                    val m = Matrix()
-                    m.setRectToRect(RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()), dest, Matrix.ScaleToFit.FILL)
-                    bs.setLocalMatrix(m)
-                    val rs = sh ?: RuntimeShader(AGSL_GLASS).also { sh = it }
-                    rs.setInputShader("img", bs)
-                    rs.setFloatUniform("size", w, h)
-                    rs.setFloatUniform("sat", 1.8f)
-                    p.shader = rs
-                    c.drawRoundRect(0f, 0f, w, h, r, r, p)
-                    p.shader = null
-                    drawn = true
+                    glassOk = glass.refract(c, p, bmp, dest, w, h, r, d)
                 } catch (e: Throwable) {
-                    shBad = true; sh = null; p.shader = null
+                    shBad = true; glassOk = false; p.shader = null; p.colorFilter = null
                 }
             }
-            if (!drawn) {
+            if (!glassOk) {
                 val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.8f else 1.25f) }
                 bp.colorFilter = ColorMatrixColorFilter(cm)
                 c.save(); c.clipPath(clip)
@@ -182,12 +146,12 @@ class GlassPanelView(context: Context) : View(context) {
             }
         }
         p.color = when (mode) {
-            0 -> Color.argb(if (bmp != null) 30 else if (sys) 40 else 70, 255, 255, 255)
+            0 -> Color.argb(if (bmp != null) (if (glassOk) 20 else 30) else if (sys) 40 else 70, 255, 255, 255)
             1 -> Color.argb(if (bmp != null) 60 else if (sys) 55 else 110, 255, 255, 255)
             else -> Color.argb(235, 44, 44, 48)
         }
         c.drawRoundRect(0f, 0f, w, h, r, r, p)
-        if (mode == 0) { p.shader = hi; c.drawRoundRect(0f, 0f, w, h, r, r, p); p.shader = null }
+        if (mode == 0 && !glassOk) { p.shader = hi; c.drawRoundRect(0f, 0f, w, h, r, r, p); p.shader = null }
         c.save(); c.clipPath(clip)
         val dark = Color.rgb(78, 78, 84)
         if (vertical) {
@@ -208,15 +172,20 @@ class GlassPanelView(context: Context) : View(context) {
         c.restore()
         p.style = Paint.Style.STROKE
         if (mode == 0) {
-            p.strokeWidth = 1.6f * d; p.shader = rim
-            c.drawRoundRect(0.8f * d, 0.8f * d, w - 0.8f * d, h - 0.8f * d, r, r, p)
-            p.shader = null; p.strokeWidth = d; p.color = Color.argb(60, 255, 255, 255)
-            c.drawRoundRect(3f * d, 3f * d, w - 3f * d, h - 3f * d, r - 2f * d, r - 2f * d, p)
+            if (glassOk) {
+                try { glass.highlights(c, p, w, h, r, d) } catch (e: Throwable) { shBad = true; p.shader = null }
+            } else {
+                p.strokeWidth = 1.6f * d; p.shader = rim
+                c.drawRoundRect(0.8f * d, 0.8f * d, w - 0.8f * d, h - 0.8f * d, r, r, p)
+                p.shader = null; p.strokeWidth = d; p.color = Color.argb(60, 255, 255, 255)
+                c.drawRoundRect(3f * d, 3f * d, w - 3f * d, h - 3f * d, r - 2f * d, r - 2f * d, p)
+            }
         } else if (mode == 1) {
             p.strokeWidth = d; p.color = Color.argb(110, 255, 255, 255)
             c.drawRoundRect(0.5f * d, 0.5f * d, w - 0.5f * d, h - 0.5f * d, r, r, p)
         }
         p.shader = null
+        p.style = Paint.Style.FILL
         val a = ((expand - 0.55f) / 0.45f).coerceIn(0f, 1f)
         if (a > 0.02f) {
             val cx = if (vertical) w / 2f else thick * 0.62f
@@ -266,6 +235,8 @@ class GlassBox(context: Context) : LinearLayout(context) {
     var sys = false
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clip = Path()
+    private val glass = LiquidGlass()
+    private var bad = false
 
     init {
         orientation = HORIZONTAL
@@ -279,30 +250,43 @@ class GlassBox(context: Context) : LinearLayout(context) {
         clip.reset()
         clip.addRoundRect(0f, 0f, w, h, r, r, Path.Direction.CW)
         val bmp = backdrop
+        var glassOk = false
         c.save(); c.clipPath(clip)
         if (bmp != null && mode != 2) {
-            val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.7f else 1.2f) }
-            p.colorFilter = ColorMatrixColorFilter(cm)
-            c.drawBitmap(bmp, null, RectF(0f, 0f, w, h), p)
-            p.colorFilter = null
+            if (mode == 0 && Build.VERSION.SDK_INT >= 33 && !bad) {
+                try {
+                    glassOk = glass.refract(c, p, bmp, RectF(0f, 0f, w, h), w, h, r, d)
+                } catch (e: Throwable) { bad = true; glassOk = false; p.shader = null; p.colorFilter = null }
+            }
+            if (!glassOk) {
+                val cm = ColorMatrix().apply { setSaturation(if (mode == 0) 1.7f else 1.2f) }
+                p.colorFilter = ColorMatrixColorFilter(cm)
+                c.drawBitmap(bmp, null, RectF(0f, 0f, w, h), p)
+                p.colorFilter = null
+            }
         }
         p.style = Paint.Style.FILL
         p.color = when {
             mode == 2 -> Color.argb(240, 36, 36, 40)
-            bmp != null -> Color.argb(if (mode == 0) 55 else 80, 20, 20, 28)
+            bmp != null -> Color.argb(if (mode == 0) 45 else 80, 20, 20, 28)
             sys -> Color.argb(if (mode == 0) 60 else 90, 24, 24, 30)
             else -> Color.argb(200, 40, 40, 46)
         }
         c.drawRect(0f, 0f, w, h, p)
-        if (mode == 0) {
+        if (mode == 0 && !glassOk) {
             p.shader = LinearGradient(0f, 0f, 0f, h * 0.4f, Color.argb(90, 255, 255, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
             c.drawRect(0f, 0f, w, h, p)
             p.shader = null
         }
         c.restore()
         p.style = Paint.Style.STROKE
-        p.strokeWidth = 1.5f * d
-        p.color = Color.argb(if (mode == 0) 190 else 100, 255, 255, 255)
-        c.drawRoundRect(0.75f * d, 0.75f * d, w - 0.75f * d, h - 0.75f * d, r, r, p)
+        if (mode == 0 && glassOk) {
+            try { glass.highlights(c, p, w, h, r, d) } catch (e: Throwable) { bad = true; p.shader = null }
+        } else {
+            p.strokeWidth = 1.5f * d
+            p.color = Color.argb(if (mode == 0) 190 else 100, 255, 255, 255)
+            c.drawRoundRect(0.75f * d, 0.75f * d, w - 0.75f * d, h - 0.75f * d, r, r, p)
+        }
+        p.style = Paint.Style.FILL
     }
 }
