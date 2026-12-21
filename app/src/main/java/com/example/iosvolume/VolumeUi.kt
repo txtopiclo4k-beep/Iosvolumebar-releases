@@ -49,9 +49,11 @@ class VolumeUi(private val ctx: Context) {
     private var mixerRect = Rect()
     private val mixerSl = ArrayList<Pair<GlassPanelView, Rect>>()
     @Volatile private var capRunning = false
-    @Volatile private var capDisabled = false
+    @Volatile private var capPausedUntil = 0L
     private var capFails = 0
-    private var capLogged = false
+    private var capFrames = 0
+    private var capPauses = 0
+    private var capMs = 0L
     private var lastBackdrop: Bitmap? = null
 
     private val dens get() = ctx.resources.displayMetrics.density
@@ -145,18 +147,46 @@ class VolumeUi(private val ctx: Context) {
         else -> intArrayOf(2, 3, 0, 1)
     }
 
+    private fun avgColor(b: Bitmap): String {
+        var r = 0; var g = 0; var bl = 0; var n = 0
+        val sx = maxOf(1, b.width / 6); val sy = maxOf(1, b.height / 6)
+        var y = 0
+        while (y < b.height) {
+            var x = 0
+            while (x < b.width) {
+                val px = b.getPixel(x, y)
+                r += Color.red(px); g += Color.green(px); bl += Color.blue(px); n++
+                x += sx
+            }
+            y += sy
+        }
+        return if (n == 0) "?" else String.format("#%02x%02x%02x", r / n, g / n, bl / n)
+    }
+
     private fun failCap() {
         capFails++
-        if (capFails >= 3 && !capDisabled) {
-            capDisabled = true
-            logger?.invoke("захват экрана не работает: " + ScreenGrab.err)
+        if (capFails >= 20) {
+            capFails = 0
+            capPauses++
+            capPausedUntil = SystemClock.uptimeMillis() + 3000
+            if (capPauses <= 3) logger?.invoke("захват экрана не работает: " + ScreenGrab.err)
+        }
+    }
+
+    private fun okCap(bmp: Bitmap, t0: Long) {
+        capFails = 0
+        capFrames++
+        capMs += SystemClock.uptimeMillis() - t0
+        if (capFrames == 1 || capFrames == 60 || capFrames == 400) {
+            logger?.invoke("захват экрана работает: кадров $capFrames, ${bmp.width}x${bmp.height}, средний цвет ${avgColor(bmp)}, ${capMs / capFrames} мс/кадр, lens draws=${Dbg.draws} err=${Dbg.err}")
         }
     }
 
     private val capLoop = object : Runnable {
         override fun run() {
-            if (!(attached || mixerOpen) || capDisabled || cfg.style == 2) { capRunning = false; return }
-            val t0 = SystemClock.uptimeMillis()
+            val now0 = SystemClock.uptimeMillis()
+            if (!(attached || mixerOpen) || cfg.style == 2 || now0 < capPausedUntil) { capRunning = false; return }
+            val t0 = now0
             try {
                 val sw = screenW(); val sh = screenH()
                 if (attached) {
@@ -164,9 +194,8 @@ class VolumeUi(private val ctx: Context) {
                     val src = neighbor(r, sw, sh, panelOrder())
                     val bmp = ScreenGrab.grab(src, (r.width() / 2).coerceAtLeast(2), (r.height() / 2).coerceAtLeast(2))
                     if (bmp != null) {
-                        capFails = 0
+                        okCap(bmp, t0)
                         val bl = Blur.make(bmp, cfg.blur)
-                        if (!capLogged) { capLogged = true; logger?.invoke("захват экрана работает: ${bmp.width}x${bmp.height} за ${SystemClock.uptimeMillis() - t0} мс") }
                         handler.post { lastBackdrop = bl; panel.backdrop = bl; panel.invalidate() }
                     } else failCap()
                 }
@@ -195,13 +224,13 @@ class VolumeUi(private val ctx: Context) {
                 ScreenGrab.err = t.javaClass.simpleName + " " + t.message
                 failCap()
             }
-            if (capDisabled) { capRunning = false; return }
             capH.postDelayed(this, maxOf(0L, 16L - (SystemClock.uptimeMillis() - t0)))
         }
     }
 
     private fun startCapture() {
-        if (capRunning || capDisabled || cfg.style == 2) return
+        if (capRunning || cfg.style == 2) return
+        if (SystemClock.uptimeMillis() < capPausedUntil) return
         capRunning = true
         capH.post(capLoop)
     }
@@ -267,6 +296,7 @@ class VolumeUi(private val ctx: Context) {
         panel.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(120).start()
         if (!collapsed) panel.wobble()
         handler.postDelayed(hide, cfg.sec * 1000L)
+        startCapture()
     }
 
     private fun attach(level: Float) {
