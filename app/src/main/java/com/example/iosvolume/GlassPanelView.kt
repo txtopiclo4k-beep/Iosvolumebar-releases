@@ -40,6 +40,7 @@ class GlassPanelView(context: Context) : View(context) {
     var vertical = true
     var edge = 2
     var fullThick = 0
+    var pad = 0
     var backdrop: Bitmap? = null
     var onLevel: ((Float) -> Unit)? = null
     var expand = 1f
@@ -81,7 +82,9 @@ class GlassPanelView(context: Context) : View(context) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (onLevel == null) return super.onTouchEvent(e)
         parent?.requestDisallowInterceptTouchEvent(true)
-        val f = if (vertical) 1f - e.y / height else e.x / width
+        val iw = (width - 2 * pad).coerceAtLeast(1)
+        val ih = (height - 2 * pad).coerceAtLeast(1)
+        val f = if (vertical) 1f - (e.y - pad) / ih else (e.x - pad) / iw
         val v = f.coerceIn(0f, 1f)
         anim?.cancel()
         level = v
@@ -90,7 +93,9 @@ class GlassPanelView(context: Context) : View(context) {
         return true
     }
 
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+    override fun onSizeChanged(w0: Int, h0: Int, ow: Int, oh: Int) {
+        val w = (w0 - 2 * pad).coerceAtLeast(1)
+        val h = (h0 - 2 * pad).coerceAtLeast(1)
         val r = minOf(w, h) / 2f
         clip.reset()
         clip.addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), r, r, Path.Direction.CW)
@@ -99,7 +104,12 @@ class GlassPanelView(context: Context) : View(context) {
     }
 
     override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat()
+        val pd = pad.toFloat()
+        val w = width - 2 * pd
+        val h = height - 2 * pd
+        if (w <= 1f || h <= 1f) return
+        c.save()
+        c.translate(pd, pd)
         val thick = minOf(w, h); val r = thick / 2f
         p.shader = null; p.style = Paint.Style.FILL
         val bmp = backdrop
@@ -172,6 +182,7 @@ class GlassPanelView(context: Context) : View(context) {
             drawIcon(c, cx, cy, s, Color.argb((a * 255).toInt(), 70, 70, 75))
             c.restore()
         }
+        c.restore()
     }
 
     private fun drawIcon(c: Canvas, cx: Float, cy: Float, s: Float, color: Int) {
@@ -210,12 +221,12 @@ class GlassBox(context: Context) : LinearLayout(context) {
     private val clip = Path()
 
     init {
-        orientation = VERTICAL
+        orientation = HORIZONTAL
         setWillNotDraw(false)
     }
 
     override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat(); val r = 28 * d
+        val w = width.toFloat(); val h = height.toFloat(); val r = 26 * d
         clip.reset()
         clip.addRoundRect(0f, 0f, w, h, r, r, Path.Direction.CW)
         val bmp = backdrop
@@ -229,7 +240,7 @@ class GlassBox(context: Context) : LinearLayout(context) {
         p.style = Paint.Style.FILL
         p.color = when (mode) {
             2 -> Color.argb(240, 36, 36, 40)
-            else -> if (bmp != null) Color.argb(if (mode == 0) 70 else 90, 20, 20, 28) else Color.argb(200, 40, 40, 46)
+            else -> if (bmp != null) Color.argb(if (mode == 0) 55 else 80, 20, 20, 28) else Color.argb(200, 40, 40, 46)
         }
         c.drawRect(0f, 0f, w, h, p)
         if (mode == 0) {
